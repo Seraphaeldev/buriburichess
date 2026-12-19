@@ -269,6 +269,14 @@ impl PlatformAdapter {
 }
 
 /// Builds the self-installing macOS adapter once a content view exists.
+///
+/// AccessKit documents that `SubclassingAdapter::new` must run before the
+/// view is shown or focused. macroquad/miniquad creates, focuses and orders
+/// the canvas front during window setup, before the game coroutine can run,
+/// so attachment here is necessarily best-effort. If AppKit has not observed
+/// the view, VoiceOver gets the full tree; otherwise the game still runs
+/// normally without a screen-reader tree. There is no window-creation hook
+/// in macroquad that would allow earlier installation.
 #[cfg(target_os = "macos")]
 fn macos_adapter(shared: &Arc<Mutex<Shared>>) -> Option<accesskit_macos::SubclassingAdapter> {
     let view = macos_content_view()?;

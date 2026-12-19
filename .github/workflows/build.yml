@@ -15,6 +15,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxcursor-dev \
             libxi-dev libxinerama-dev libasound2-dev libudev-dev
+      # Cargo.lock is committed, so --locked resolves on a clean checkout.
+      - name: Verify tracked lockfile
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo test --locked
       - run: cargo build --release --locked
       # upload-artifact dereferences symlinks and drops the executable bit;

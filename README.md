@@ -20,6 +20,14 @@ cargo run --release
 - Keyboard: arrow keys move focus, `Enter`/`Space` selects/moves, `Esc` clears selection, `R` restarts.
 - Promotion: pick queen/rook/bishop/knight with the mouse or keys `1`-`4`.
 
+## Accessibility
+
+A screen-reader tree is published with AccessKit. On Linux it is exposed over
+AT-SPI (Orca). On macOS, VoiceOver attachment is best-effort: macroquad shows
+and focuses its canvas before game code runs, while AccessKit's subclassing
+adapter prefers earlier installation. When attachment is not possible the game
+remains fully playable, just without the screen-reader tree.
+
 ## Build
 
 ```sh
