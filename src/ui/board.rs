@@ -178,6 +178,39 @@ impl BoardLayout {
             );
         }
 
+        if let Some(pulse) = animations.check_pulse(now)
+            && let Some(king) = game.board().king_of(game.turn())
+        {
+            let center = self.center(king);
+            let rect = Rect::new(
+                center.x - self.square * 0.5,
+                center.y - self.square * 0.5,
+                self.square,
+                self.square,
+            );
+            draw_rectangle(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                Color {
+                    a: 45.0 + 85.0 * pulse,
+                    ..theme::CHECK
+                },
+            );
+            draw_rectangle_lines(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                3.0 * scale,
+                Color {
+                    a: 120.0 + 135.0 * pulse,
+                    ..theme::CHECK
+                },
+            );
+        }
+
         self.draw_rejection(view.rejected, now, scale);
         if let Some((square, color)) = view.promotion {
             self.draw_promotion(sprites, square, color, scale);

@@ -173,7 +173,7 @@ impl ScreenReader {
                     events.raise();
                 }
             }
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            #[cfg(not(target_os = "linux"))]
             PlatformAdapter::Dormant => {}
         }
     }
@@ -203,8 +203,8 @@ enum PlatformAdapter {
     #[cfg(target_os = "linux")]
     Unix(accesskit_unix::Adapter),
     #[cfg(target_os = "macos")]
-    Mac(accesskit_macos::Adapter),
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Mac(accesskit_macos::SubclassingAdapter),
+    #[cfg(not(target_os = "linux"))]
     Dormant,
 }
 
@@ -225,19 +225,28 @@ impl PlatformAdapter {
         #[cfg(target_os = "macos")]
         {
             match macos_content_view() {
-                Some(view) => Self::Mac(unsafe {
-                    // AccessKit requires a live NSView to subclass for
-                    // NSAccessibility. The window exists by the time the
-                    // macroquad main body runs; we hold the view alive only
-                    // for this call.
-                    accesskit_macos::Adapter::new(
-                        view,
-                        true,
-                        Actions {
-                            shared: Arc::clone(shared),
-                        },
-                    )
-                }),
+                Some(view) => {
+                    // Only SubclassingAdapter installs the NSAccessibility
+                    // callbacks (children, focus and hit test) and connects
+                    // the activation handler that supplies the first tree.
+                    // The plain Adapter would expose no controls to VoiceOver.
+                    // It retains the view, so the raw pointer stays valid.
+                    let mut adapter = unsafe {
+                        accesskit_macos::SubclassingAdapter::new(
+                            view,
+                            InitialTree {
+                                shared: Arc::clone(shared),
+                            },
+                            Actions {
+                                shared: Arc::clone(shared),
+                            },
+                        )
+                    };
+                    if let Some(events) = adapter.update_view_focus_state(true) {
+                        events.raise();
+                    }
+                    Self::Mac(adapter)
+                }
                 None => Self::Dormant,
             }
         }
@@ -267,8 +276,8 @@ struct Actions {
 
 impl ActionHandler for Actions {
     fn do_action(&mut self, request: ActionRequest) {
-        // Focus and scroll requests describe navigation inside the tree; the
-        // tree's focus is driven by game state, so only clicks need replying to.
+        // Focus is published through `TreeUpdate::focus`, which is driven by
+        // game state. Nodes only advertise Click, the one action we handle.
         if request.action != Action::Click {
             return;
         }
@@ -338,7 +347,6 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                 if snapshot.selected == Some(index) {
                     square.set_selected(true);
                 }
-                square.add_action(Action::Focus);
                 square.add_action(Action::Click);
                 let id = NodeId(SQUARE_BASE + index as u64);
                 grid.push_child(id);
@@ -357,7 +365,6 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
             for (index, name) in PROMOTION_NAMES.iter().enumerate() {
                 let mut choice = Node::new(Role::Button);
                 choice.set_label(format!("{name} ({})", index + 1));
-                choice.add_action(Action::Focus);
                 choice.add_action(Action::Click);
                 let id = NodeId(PROMOTION_BASE + index as u64);
                 group.push_child(id);
@@ -370,7 +377,6 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
 
         let mut restart = Node::new(Role::Button);
         restart.set_label("Restart game (R)");
-        restart.add_action(Action::Focus);
         restart.add_action(Action::Click);
         root.push_child(NodeId(RESTART));
         nodes.push((NodeId(RESTART), restart));
@@ -381,7 +387,6 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
         } else {
             "buriburichess. Click or press any key to start a local two-player game."
         });
-        prompt.add_action(Action::Focus);
         prompt.add_action(Action::Click);
         root.push_child(NodeId(PROMPT));
         nodes.push((NodeId(PROMPT), prompt));
@@ -523,6 +528,25 @@ mod tests {
         // Non-actionable and out-of-range nodes produce no command.
         assert_eq!(action_to_command(ROOT), None);
         assert_eq!(action_to_command(SQUARE_BASE + 64), None);
+    }
+
+    #[test]
+    fn actionable_nodes_advertise_click_only() {
+        let splash = build_tree(&Snapshot::first_run(true));
+        assert!(node(&splash, PROMPT).supports_action(Action::Click));
+        assert!(!node(&splash, PROMPT).supports_action(Action::Focus));
+
+        let board = build_tree(&Snapshot::board(&Game::new(), &InputState::new()));
+        for id in [SQUARE_BASE, RESTART] {
+            assert!(node(&board, id).supports_action(Action::Click), "{id}");
+            assert!(!node(&board, id).supports_action(Action::Focus), "{id}");
+        }
+
+        let mut promotion = Snapshot::board(&Game::new(), &InputState::new());
+        promotion.promotion = Some((square_index(Square::E8), 1));
+        let tree = build_tree(&promotion);
+        assert!(node(&tree, PROMOTION_BASE).supports_action(Action::Click));
+        assert!(!node(&tree, PROMOTION_BASE).supports_action(Action::Focus));
     }
 
     #[test]

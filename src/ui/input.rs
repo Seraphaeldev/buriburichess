@@ -18,7 +18,7 @@ const DRAG_THRESHOLD: f32 = 7.0;
 #[derive(Clone, Copy)]
 enum DragState {
     Idle,
-    Pressed { from: Square },
+    Pressed { from: Square, press: Vec2 },
     Dragging { from: Square },
 }
 
@@ -132,11 +132,13 @@ impl InputState {
 
         if is_mouse_button_pressed(MouseButton::Left) {
             self.keyboard_focus = false;
-            self.on_press(game, self.hovered);
+            self.on_press(game, self.hovered, self.pointer);
         }
 
-        if let DragState::Pressed { from } = self.drag
-            && self.pointer.distance(layout.center(from)) >= DRAG_THRESHOLD
+        // Movement is measured from the press itself, not the piece's center;
+        // a click far from the center must not jump straight into a drag.
+        if let DragState::Pressed { from, press } = self.drag
+            && self.pointer.distance(press) >= DRAG_THRESHOLD
         {
             self.drag = DragState::Dragging { from };
         }
@@ -244,7 +246,7 @@ impl InputState {
         }
     }
 
-    fn on_press(&mut self, game: &Game, hovered: Option<Square>) {
+    fn on_press(&mut self, game: &Game, hovered: Option<Square>, pointer: Vec2) {
         let Some(square) = hovered else {
             self.clear();
             return;
@@ -271,7 +273,10 @@ impl InputState {
             }
         };
 
-        self.drag = DragState::Pressed { from };
+        self.drag = DragState::Pressed {
+            from,
+            press: pointer,
+        };
     }
 
     fn on_release(
@@ -284,7 +289,7 @@ impl InputState {
     ) {
         let drag = self.drag;
         self.drag = DragState::Idle;
-        let (DragState::Pressed { from } | DragState::Dragging { from }) = drag else {
+        let (DragState::Pressed { from, .. } | DragState::Dragging { from }) = drag else {
             return;
         };
 
@@ -328,7 +333,12 @@ impl InputState {
         } else {
             Rank::First
         };
-        if is_pawn && to.rank() == promotion_rank {
+        // A pawn reaching the last rank is only promoting if shakmaty offers a
+        // legal move there; e.g. a2-a8 from the start must open no picker.
+        if is_pawn
+            && to.rank() == promotion_rank
+            && game.legal_targets(from).any(|target| target == to)
+        {
             self.pending_promotion = Some(PromotionPending {
                 from,
                 to,
@@ -369,6 +379,9 @@ impl InputState {
                 now,
             );
         }
+        if game.is_check() {
+            animations.check(now);
+        }
         if game.is_checkmate() {
             animations.shake(now);
         }
@@ -403,6 +416,9 @@ impl InputState {
             pending.captured,
             now,
         );
+        if game.is_check() {
+            animations.check(now);
+        }
         if game.is_checkmate() {
             animations.shake(now);
         }
@@ -481,5 +497,31 @@ fn castling_side(from: Square, to: Square, mover: Option<Piece>) -> Option<Castl
 impl Default for InputState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn illegal_pawn_move_to_the_last_rank_does_not_open_the_picker() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new(900.0, 760.0);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+
+        // a2-a8 is not a legal move from the start position. It must be
+        // rejected like any other illegal move, not wait for a promotion choice.
+        input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::A2,
+            Square::A8,
+            1.0,
+        );
+        assert!(input.pending_promotion.is_none());
+        assert!(input.rejected.is_some());
     }
 }

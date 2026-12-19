@@ -22,6 +22,8 @@ build() {
 
 package() {
   cd "$srcdir/$pkgname-$pkgver"
+  # Piece sprites and splash images are embedded with include_bytes!, so the
+  # installed executable needs no assets/ directory at runtime.
   install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
   install -Dm644 "packaging/$pkgname.desktop" \
     "$pkgdir/usr/share/applications/$pkgname.desktop"

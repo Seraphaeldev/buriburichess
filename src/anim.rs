@@ -7,6 +7,8 @@ use shakmaty::{Piece, Square};
 pub const MOVE_DURATION: f32 = 0.26;
 /// Length of the checkmate screen shake.
 pub const SHAKE_DURATION: f32 = 0.36;
+/// Length of the checked king's highlight pulse.
+pub const CHECK_DURATION: f32 = 0.9;
 /// Time the splash is shown before it hands over to the title menu.
 pub const SPLASH_DURATION: f32 = 2.0;
 /// One full wiggle loop of the splash mascot.
@@ -111,6 +113,29 @@ mod tests {
         assert!(tween.wordmark_alpha(0.0) < 0.01);
         assert!(tween.wordmark_alpha(SPLASH_DURATION as f64) > 0.99);
     }
+
+    #[test]
+    fn check_pulse_is_bounded_and_drives_frames() {
+        let mut animations = Animations::new();
+        assert!(!animations.busy(1.0));
+        assert_eq!(animations.check_pulse(1.0), None);
+
+        animations.check(1.0);
+        assert!(animations.busy(1.0));
+        for step in 0..90 {
+            let now = 1.0 + step as f64 * CHECK_DURATION as f64 / 90.0;
+            assert_eq!(
+                animations
+                    .check_pulse(now)
+                    .map(|pulse| (0.0..=1.0).contains(&pulse)),
+                Some(true),
+                "pulse outside 0..1 at step {step}"
+            );
+        }
+        animations.update(1.0 + CHECK_DURATION as f64);
+        assert!(!animations.busy(2.0));
+        assert_eq!(animations.check_pulse(2.0), None);
+    }
 }
 
 /// One in-flight move animation.
@@ -188,6 +213,7 @@ impl MoveAnimation {
 pub struct Animations {
     moves: [Option<MoveAnimation>; MAX_MOVES],
     shake_start: Option<f64>,
+    check_start: Option<f64>,
 }
 
 impl Default for Animations {
@@ -202,6 +228,7 @@ impl Animations {
         Self {
             moves: [None; MAX_MOVES],
             shake_start: None,
+            check_start: None,
         }
     }
 
@@ -209,6 +236,7 @@ impl Animations {
     pub fn clear(&mut self) {
         self.moves = [None; MAX_MOVES];
         self.shake_start = None;
+        self.check_start = None;
     }
 
     /// Queues a move slide if a slot is free.
@@ -221,6 +249,22 @@ impl Animations {
     /// Starts a checkmate shake.
     pub fn shake(&mut self, now: f64) {
         self.shake_start = Some(now);
+    }
+
+    /// Starts the checked king's highlight pulse.
+    pub fn check(&mut self, now: f64) {
+        self.check_start = Some(now);
+    }
+
+    /// Opacity envelope of the check pulse, or `None` when it has ended.
+    pub fn check_pulse(&self, now: f64) -> Option<f32> {
+        let start = self.check_start?;
+        let elapsed = ((now - start) / CHECK_DURATION as f64) as f32;
+        if !(0.0..1.0).contains(&elapsed) {
+            return None;
+        }
+        let beat = (elapsed * std::f32::consts::TAU * 2.0).sin().abs();
+        Some(ease_in_out_sine(beat) * (1.0 - elapsed))
     }
 
     /// Retires finished animations.
@@ -236,6 +280,12 @@ impl Animations {
         {
             self.shake_start = None;
         }
+        if self
+            .check_start
+            .is_some_and(|start| now - start >= CHECK_DURATION as f64)
+        {
+            self.check_start = None;
+        }
     }
 
     /// Reports whether the event loop must keep drawing frames.
@@ -244,6 +294,7 @@ impl Animations {
             .iter()
             .any(|slot| slot.is_some_and(|animation| !animation.finished(now)))
             || self.shake_start.is_some()
+            || self.check_start.is_some()
     }
 
     /// Iterates over live move animations.

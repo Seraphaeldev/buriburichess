@@ -25,6 +25,8 @@ pub const LEGAL: Color = Color::from_rgba(255, 209, 82, 170);
 pub const FOCUS: Color = Color::from_rgba(255, 209, 82, 255);
 /// Official coral, used only to reject an illegal move.
 pub const REJECT: Color = Color::from_rgba(255, 90, 107, 255);
+/// Coral pulse on the king that is currently in check.
+pub const CHECK: Color = Color::from_rgba(255, 90, 107, 255);
 /// Coordinates and secondary text.
 pub const MUTED: Color = Color::from_rgba(188, 202, 191, 255);
 /// Primary text.

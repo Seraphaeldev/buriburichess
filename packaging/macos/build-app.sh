@@ -7,6 +7,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ICONSET="$ROOT/packaging/icons/macos/buriburichess.iconset"
 HOST="$(rustc -vV | sed -n 's/^host: //p')"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+# Cargo resolves a relative CARGO_TARGET_DIR from the current directory, so
+# make the path absolute before passing it explicitly below.
+case "$TARGET_DIR" in
+  /*) ;;
+  *) TARGET_DIR="$PWD/$TARGET_DIR" ;;
+esac
 
 targets=("$@")
 if [ "${#targets[@]}" -eq 0 ]; then
@@ -15,19 +22,21 @@ fi
 
 paths=()
 for target in "${targets[@]}"; do
-  cargo build --release --target "$target" --manifest-path "$ROOT/Cargo.toml"
-  paths+=("$ROOT/target/$target/release/buriburichess")
+  cargo build --release --target "$target" --manifest-path "$ROOT/Cargo.toml" --target-dir "$TARGET_DIR"
+  paths+=("$TARGET_DIR/$target/release/buriburichess")
 done
 
 if [ "${#paths[@]}" -eq 1 ]; then
   binary="${paths[0]}"
 else
-  universal="$ROOT/target/universal-apple-darwin/release"
+  universal="$TARGET_DIR/universal-apple-darwin/release"
   mkdir -p "$universal"
   binary="$universal/buriburichess"
   lipo -create -output "$binary" "${paths[@]}"
 fi
 
+# Resolve every input path before removing an older bundle, so a missing
+# executable can never leave the user without their previous .app.
 app="$ROOT/target/buriburichess.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"

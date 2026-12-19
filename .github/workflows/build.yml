@@ -17,10 +17,14 @@ jobs:
             libxi-dev libxinerama-dev libasound2-dev libudev-dev
       - run: cargo test --locked
       - run: cargo build --release --locked
+      # upload-artifact dereferences symlinks and drops the executable bit;
+      # a tar archive keeps the binary runnable after download.
+      - name: Archive Linux binary
+        run: tar -czf buriburichess-linux.tar.gz -C target/release buriburichess
       - uses: actions/upload-artifact@v4
         with:
           name: buriburichess-linux
-          path: target/release/buriburichess
+          path: buriburichess-linux.tar.gz
 
   macos:
     runs-on: macos-latest
@@ -29,7 +33,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build .app bundle
         run: bash packaging/macos/build-app.sh
+      - name: Archive macOS app
+        run: tar -czf buriburichess-macos.tar.gz -C target buriburichess.app
       - uses: actions/upload-artifact@v4
         with:
           name: buriburichess-macos
-          path: target/buriburichess.app
+          path: buriburichess-macos.tar.gz
