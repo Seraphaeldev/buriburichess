@@ -160,24 +160,38 @@ impl ScreenReader {
     /// technology can also ask for the whole tree at any time through the
     /// activation handler, which reads the same shared snapshot.
     pub fn update(&mut self, snapshot: Snapshot) {
-        if self.last.as_ref() == Some(&snapshot) {
+        let changed = self.last.as_ref() != Some(&snapshot);
+        if changed {
+            self.last = Some(snapshot.clone());
+            if let Ok(mut shared) = self.shared.lock() {
+                shared.snapshot = snapshot.clone();
+            }
+        }
+
+        // The first canvas frame can run before the window exists or is key.
+        // Keep retrying even when nothing changed, otherwise a background
+        // launch with no moves would never attach VoiceOver at all.
+        #[cfg(target_os = "macos")]
+        let attached = match &mut self.adapter {
+            PlatformAdapter::Mac(adapter) if adapter.is_none() => {
+                let shared = Arc::clone(&self.shared);
+                *adapter = macos_adapter(&shared);
+                adapter.is_some()
+            }
+            _ => false,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let attached = false;
+
+        if !changed && !attached {
             return;
         }
-        self.last = Some(snapshot.clone());
-        if let Ok(mut shared) = self.shared.lock() {
-            shared.snapshot = snapshot.clone();
-        }
+
         match &mut self.adapter {
             #[cfg(target_os = "linux")]
             PlatformAdapter::Unix(adapter) => adapter.update_if_active(|| build_tree(&snapshot)),
             #[cfg(target_os = "macos")]
             PlatformAdapter::Mac(adapter) => {
-                // The window may not be key on the first frame. Retry instead
-                // of staying dormant forever when another app was active.
-                if adapter.is_none() {
-                    let shared = Arc::clone(&self.shared);
-                    *adapter = macos_adapter(&shared);
-                }
                 if let Some(adapter) = adapter
                     && let Some(events) = adapter.update_if_active(|| build_tree(&snapshot))
                 {
@@ -223,7 +237,7 @@ impl PlatformAdapter {
     fn new(shared: &Arc<Mutex<Shared>>) -> Self {
         #[cfg(target_os = "linux")]
         {
-            Self::Unix(accesskit_unix::Adapter::new(
+            let mut adapter = accesskit_unix::Adapter::new(
                 InitialTree {
                     shared: Arc::clone(shared),
                 },
@@ -231,7 +245,14 @@ impl PlatformAdapter {
                     shared: Arc::clone(shared),
                 },
                 Deactivate,
-            ))
+            );
+            // Mark the single game window as host-focused. AccessKit emits
+            // AT-SPI Focused events for tree focus changes regardless of this
+            // flag (see AdapterChangeHandler::focus_moved), but the window's
+            // Active state, which some screen readers require before they
+            // announce those events, is derived from it.
+            adapter.update_window_focus_state(true);
+            Self::Unix(adapter)
         }
         #[cfg(target_os = "macos")]
         {

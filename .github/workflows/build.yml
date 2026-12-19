@@ -31,8 +31,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build .app bundle
-        run: bash packaging/macos/build-app.sh
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - name: Build universal .app bundle
+        # macos-latest is ARM64; build both Apple targets and lipo them so
+        # the artifact also runs on Intel Macs.
+        run: bash packaging/macos/build-app.sh x86_64-apple-darwin aarch64-apple-darwin
+      - name: Verify both architectures
+        run: |
+          binary=target/buriburichess.app/Contents/MacOS/buriburichess
+          arches="$(lipo -archs "$binary")"
+          echo "Architectures: $arches"
+          for arch in x86_64 arm64; do
+            case " $arches " in
+              *" $arch "*) ;;
+              *) echo "Missing $arch in $arches" >&2; exit 1 ;;
+            esac
+          done
       - name: Archive macOS app
         run: tar -czf buriburichess-macos.tar.gz -C target buriburichess.app
       - uses: actions/upload-artifact@v4

@@ -88,9 +88,12 @@ impl Game {
     }
 
     /// Reports whether the game is over: shakmaty's terminal conditions plus
-    /// the fivefold-repetition draw (which shakmaty does not track).
+    /// the two automatic draws shakmaty does not track (fivefold repetition
+    /// and 150 half-moves without a pawn move or capture).
     pub fn is_game_over(&self) -> bool {
-        self.position.is_game_over() || self.is_fivefold_repetition()
+        self.position.is_game_over()
+            || self.is_fivefold_repetition()
+            || self.is_seventy_five_move_draw()
     }
 
     /// True once any position has occurred five times, counting the start.
@@ -98,6 +101,14 @@ impl Game {
         self.occurrences
             .get(&self.position)
             .is_some_and(|&count| count >= 5)
+    }
+
+    /// FIDE's automatic draw after 150 completed half-moves (75 moves by each
+    /// side) without a pawn move or capture. Checkmate takes precedence when
+    /// the final move ends the game, so it is excluded here; shakmaty still
+    /// reports the position as over through `is_game_over()`.
+    fn is_seventy_five_move_draw(&self) -> bool {
+        self.position.halfmoves() >= 150 && !self.position.is_checkmate()
     }
 
     /// Reports whether the side to move is checkmated.
@@ -319,6 +330,52 @@ mod tests {
         assert_eq!(game.legal_targets(Square::E2).count(), 0);
         game.reset();
         assert!(!game.is_game_over());
+    }
+
+    #[test]
+    fn seventy_five_move_draw_ends_the_game() {
+        use shakmaty::{CastlingMode, fen::Fen};
+
+        let fen: Fen = "4k3/8/8/8/8/8/8/R3K3 w - - 149 76"
+            .parse()
+            .expect("valid FEN");
+        let position: Chess = fen
+            .into_position(CastlingMode::Standard)
+            .expect("legal position");
+        let mut game = Game::from_position(position);
+
+        // 149 half-moves is still playable.
+        assert!(!game.is_game_over());
+        game.try_play(Square::A1, Square::A2)
+            .expect("Ra2 is legal at 149 half-moves");
+        assert_eq!(game.position().halfmoves(), 150);
+        assert!(game.is_game_over());
+        assert!(!game.is_checkmate());
+        assert_eq!(
+            game.try_play(Square::E8, Square::F8),
+            Err(MoveError::GameOver)
+        );
+        assert_eq!(game.legal_targets(Square::E8).count(), 0);
+    }
+
+    #[test]
+    fn checkmate_takes_precedence_at_150_half_moves() {
+        use shakmaty::{CastlingMode, fen::Fen};
+
+        let fen: Fen = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 149 76"
+            .parse()
+            .expect("valid FEN");
+        let position: Chess = fen
+            .into_position(CastlingMode::Standard)
+            .expect("legal position");
+        let mut game = Game::from_position(position);
+
+        game.try_play(Square::A1, Square::A8)
+            .expect("Ra8 is legal at 149 half-moves");
+        assert_eq!(game.position().halfmoves(), 150);
+        assert!(game.is_game_over());
+        assert!(game.is_checkmate());
+        assert!(!game.is_seventy_five_move_draw());
     }
 
     #[test]
