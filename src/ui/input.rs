@@ -188,6 +188,12 @@ impl InputState {
         animations: &mut Animations,
         now: f64,
     ) {
+        // While the picker is open, assistive board actions must not silently
+        // replace the pending promotion the way the update() guard prevents
+        // for mouse and keyboard input.
+        if self.pending_promotion.is_some() {
+            return;
+        }
         self.focus = square;
         self.keyboard_focus = true;
         self.on_activate(game, layout, animations, now);
@@ -205,6 +211,12 @@ impl InputState {
         if self.pending_promotion.is_some() {
             self.finish_promotion(game, layout, animations, role, now);
         }
+    }
+
+    /// Dismisses an open promotion picker without playing a move.
+    pub fn cancel_promotion(&mut self) {
+        self.pending_promotion = None;
+        self.selected = None;
     }
 
     /// Restarts the game and clears transient selection and animation state.
@@ -523,5 +535,29 @@ mod tests {
         );
         assert!(input.pending_promotion.is_none());
         assert!(input.rejected.is_some());
+    }
+
+    #[test]
+    fn assistive_board_actions_do_not_replace_a_pending_promotion() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new(900.0, 760.0);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        input.pending_promotion = Some(PromotionPending {
+            from: Square::E7,
+            to: Square::E8,
+            mover: Piece {
+                color: PieceColor::White,
+                role: Role::Pawn,
+            },
+            color: PieceColor::White,
+            captured: None,
+        });
+
+        input.activate_square(Square::D8, &mut game, &layout, &mut animations, 1.0);
+        assert_eq!(
+            input.pending_promotion.map(|pending| pending.to),
+            Some(Square::E8)
+        );
     }
 }

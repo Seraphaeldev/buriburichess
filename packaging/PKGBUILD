@@ -3,6 +3,8 @@
 #   cp -r buriburichess buriburichess-0.1.0
 #   tar --exclude=target -czf buriburichess-0.1.0.tar.gz buriburichess-0.1.0
 #   makepkg -si
+# Cargo.lock is tracked in the repository and included in this tarball, so
+# the --locked build below works from a release source archive.
 pkgname=buriburichess
 pkgver=0.1.0
 pkgrel=1
@@ -10,7 +12,7 @@ pkgdesc='A lightweight, animated local chess game'
 arch=('x86_64' 'aarch64')
 url='https://github.com/sandhyaps/buriburichess'
 license=('GPL3')
-depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi' 'libxinerama' 'alsa-lib')
+depends=('glibc' 'gcc-libs' 'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxinerama' 'alsa-lib')
 makedepends=('cargo' 'rust')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')

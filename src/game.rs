@@ -4,6 +4,8 @@
 //! that it can be unit tested headlessly. All chess rules (legality, check,
 //! mate, draws) come from shakmaty; nothing is reimplemented here.
 
+use std::collections::HashMap;
+
 use shakmaty::{Board, Chess, Color, Move, Piece, Position, Role, Square};
 
 /// Why a requested move could not be played.
@@ -15,12 +17,17 @@ pub enum MoveError {
     WrongSide,
     /// shakmaty does not consider the move legal in this position.
     Illegal,
+    /// The game has already ended, so no further move may be played.
+    GameOver,
 }
 
 /// A local two-player game.
 pub struct Game {
     position: Chess,
     last_move: Option<Move>,
+    /// Occurrences of each position, keyed by shakmaty's FIDE repetition
+    /// identity. The starting position is counted once.
+    occurrences: HashMap<Chess, u8>,
 }
 
 impl Default for Game {
@@ -32,9 +39,18 @@ impl Default for Game {
 impl Game {
     /// Creates a game from the standard starting position.
     pub fn new() -> Self {
+        Self::from_position(Chess::new())
+    }
+
+    /// Starts a game from an arbitrary position, counting it once.
+    #[allow(dead_code)]
+    fn from_position(position: Chess) -> Self {
+        let mut occurrences = HashMap::new();
+        occurrences.insert(position.clone(), 1);
         Self {
-            position: Chess::new(),
+            position,
             last_move: None,
+            occurrences,
         }
     }
 
@@ -71,9 +87,17 @@ impl Game {
         self.last_move
     }
 
-    /// Reports whether shakmaty considers the game over.
+    /// Reports whether the game is over: shakmaty's terminal conditions plus
+    /// the fivefold-repetition draw (which shakmaty does not track).
     pub fn is_game_over(&self) -> bool {
-        self.position.is_game_over()
+        self.position.is_game_over() || self.is_fivefold_repetition()
+    }
+
+    /// True once any position has occurred five times, counting the start.
+    fn is_fivefold_repetition(&self) -> bool {
+        self.occurrences
+            .get(&self.position)
+            .is_some_and(|&count| count >= 5)
     }
 
     /// Reports whether the side to move is checkmated.
@@ -101,6 +125,9 @@ impl Game {
         to: Square,
         promotion: Option<Role>,
     ) -> Result<Move, MoveError> {
+        if self.is_game_over() {
+            return Err(MoveError::GameOver);
+        }
         let Some(piece) = self.piece_at(from) else {
             return Err(MoveError::EmptySquare);
         };
@@ -114,6 +141,7 @@ impl Game {
         // `chosen` came from this position's legal moves, so the unchecked
         // play cannot violate chess rules. This avoids consuming the position.
         self.position.play_unchecked(chosen);
+        *self.occurrences.entry(self.position.clone()).or_insert(0) += 1;
         self.last_move = Some(chosen);
         Ok(chosen)
     }
@@ -121,11 +149,12 @@ impl Game {
     /// Legal destination squares for the piece on `from`, as an iterator with
     /// no allocation. Castling moves report the king's landing square.
     pub fn legal_targets(&self, from: Square) -> impl Iterator<Item = Square> {
+        let over = self.is_game_over();
         let color = self.turn();
         self.position
             .legal_moves()
             .into_iter()
-            .filter(move |candidate| candidate.from() == Some(from))
+            .filter(move |candidate| !over && candidate.from() == Some(from))
             .map(move |candidate| king_landing_square(candidate, color).unwrap_or(candidate.to()))
     }
 
@@ -238,10 +267,7 @@ mod tests {
             .expect("legal position");
 
         // Four promotion moves are offered, all landing on e8.
-        let probe = Game {
-            position: position.clone(),
-            last_move: None,
-        };
+        let probe = Game::from_position(position.clone());
         assert_eq!(
             probe.legal_targets(Square::E7).collect::<Vec<_>>(),
             vec![Square::E8; 4]
@@ -249,10 +275,7 @@ mod tests {
 
         // Each picker choice plays its own piece onto e8.
         for role in [Role::Queen, Role::Rook, Role::Bishop, Role::Knight] {
-            let mut game = Game {
-                position: position.clone(),
-                last_move: None,
-            };
+            let mut game = Game::from_position(position.clone());
             let m = game
                 .try_play_as(Square::E7, Square::E8, Some(role))
                 .expect("e8 promotion is legal");
@@ -267,13 +290,52 @@ mod tests {
         }
 
         // The plain entry point still resolves to a queen.
-        let mut game = Game {
-            position,
-            last_move: None,
-        };
+        let mut game = Game::from_position(position);
         let m = game
             .try_play(Square::E7, Square::E8)
             .expect("e8 promotion is legal");
         assert_eq!(m.promotion(), Some(Role::Queen));
+    }
+
+    #[test]
+    fn fivefold_repetition_ends_the_game_and_blocks_moves() {
+        let mut game = Game::new();
+        // Nf3 Nf6 Ng1 Ng8, four times: the initial position occurs 5 times.
+        for _ in 0..4 {
+            for (from, to) in [
+                (Square::G1, Square::F3),
+                (Square::G8, Square::F6),
+                (Square::F3, Square::G1),
+                (Square::F6, Square::G8),
+            ] {
+                game.try_play(from, to).expect("repetition move is legal");
+            }
+        }
+        assert!(game.is_game_over());
+        assert_eq!(
+            game.try_play(Square::E2, Square::E4),
+            Err(MoveError::GameOver)
+        );
+        assert_eq!(game.legal_targets(Square::E2).count(), 0);
+        game.reset();
+        assert!(!game.is_game_over());
+    }
+
+    #[test]
+    fn insufficient_material_blocks_king_moves() {
+        use shakmaty::{CastlingMode, fen::Fen};
+
+        let fen: Fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1".parse().expect("valid FEN");
+        let position: Chess = fen
+            .into_position(CastlingMode::Standard)
+            .expect("legal position");
+        let mut game = Game::from_position(position);
+
+        assert!(game.is_game_over());
+        assert_eq!(game.legal_targets(Square::E1).count(), 0);
+        assert_eq!(
+            game.try_play(Square::E1, Square::E2),
+            Err(MoveError::GameOver)
+        );
     }
 }

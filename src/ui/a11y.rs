@@ -24,6 +24,7 @@ const HINT: u64 = 12;
 const GRID: u64 = 13;
 const RESTART: u64 = 14;
 const PROMOTION_GROUP: u64 = 15;
+const PROMOTION_CANCEL: u64 = 16;
 const SQUARE_BASE: u64 = 100;
 const PROMOTION_BASE: u64 = 200;
 
@@ -46,6 +47,8 @@ pub enum Command {
     Square(u8),
     /// Pick one of the four promotion pieces, in [`PROMOTION_ROLES`] order.
     Promote(u8),
+    /// Dismiss the promotion picker without playing a move.
+    CancelPromotion,
     /// Start a fresh game.
     Restart,
 }
@@ -169,11 +172,19 @@ impl ScreenReader {
             PlatformAdapter::Unix(adapter) => adapter.update_if_active(|| build_tree(&snapshot)),
             #[cfg(target_os = "macos")]
             PlatformAdapter::Mac(adapter) => {
-                if let Some(events) = adapter.update_if_active(|| build_tree(&snapshot)) {
+                // The window may not be key on the first frame. Retry instead
+                // of staying dormant forever when another app was active.
+                if adapter.is_none() {
+                    let shared = Arc::clone(&self.shared);
+                    *adapter = macos_adapter(&shared);
+                }
+                if let Some(adapter) = adapter
+                    && let Some(events) = adapter.update_if_active(|| build_tree(&snapshot))
+                {
                     events.raise();
                 }
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             PlatformAdapter::Dormant => {}
         }
     }
@@ -203,8 +214,8 @@ enum PlatformAdapter {
     #[cfg(target_os = "linux")]
     Unix(accesskit_unix::Adapter),
     #[cfg(target_os = "macos")]
-    Mac(accesskit_macos::SubclassingAdapter),
-    #[cfg(not(target_os = "linux"))]
+    Mac(Option<accesskit_macos::SubclassingAdapter>),
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Dormant,
 }
 
@@ -224,31 +235,9 @@ impl PlatformAdapter {
         }
         #[cfg(target_os = "macos")]
         {
-            match macos_content_view() {
-                Some(view) => {
-                    // Only SubclassingAdapter installs the NSAccessibility
-                    // callbacks (children, focus and hit test) and connects
-                    // the activation handler that supplies the first tree.
-                    // The plain Adapter would expose no controls to VoiceOver.
-                    // It retains the view, so the raw pointer stays valid.
-                    let mut adapter = unsafe {
-                        accesskit_macos::SubclassingAdapter::new(
-                            view,
-                            InitialTree {
-                                shared: Arc::clone(shared),
-                            },
-                            Actions {
-                                shared: Arc::clone(shared),
-                            },
-                        )
-                    };
-                    if let Some(events) = adapter.update_view_focus_state(true) {
-                        events.raise();
-                    }
-                    Self::Mac(adapter)
-                }
-                None => Self::Dormant,
-            }
+            // The first canvas frame may run before the window is key, so
+            // `update` retries until a content view can be found.
+            Self::Mac(macos_adapter(shared))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -256,6 +245,31 @@ impl PlatformAdapter {
             Self::Dormant
         }
     }
+}
+
+/// Builds the self-installing macOS adapter once a content view exists.
+#[cfg(target_os = "macos")]
+fn macos_adapter(shared: &Arc<Mutex<Shared>>) -> Option<accesskit_macos::SubclassingAdapter> {
+    let view = macos_content_view()?;
+    // Only SubclassingAdapter installs the NSAccessibility callbacks
+    // (children, focus and hit test) and connects the activation handler
+    // that supplies the first tree. The plain Adapter would expose no
+    // controls to VoiceOver. It retains the view, so the pointer stays valid.
+    let mut adapter = unsafe {
+        accesskit_macos::SubclassingAdapter::new(
+            view,
+            InitialTree {
+                shared: Arc::clone(shared),
+            },
+            Actions {
+                shared: Arc::clone(shared),
+            },
+        )
+    };
+    if let Some(events) = adapter.update_view_focus_state(true) {
+        events.raise();
+    }
+    Some(adapter)
 }
 
 /// Supplies a complete tree when a screen reader activates.
@@ -304,6 +318,7 @@ fn action_to_command(node: u64) -> Option<Command> {
         id if (PROMOTION_BASE..PROMOTION_BASE + 4).contains(&id) => {
             Some(Command::Promote((id - PROMOTION_BASE) as u8))
         }
+        PROMOTION_CANCEL => Some(Command::CancelPromotion),
         _ => None,
     }
 }
@@ -347,7 +362,11 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                 if snapshot.selected == Some(index) {
                     square.set_selected(true);
                 }
-                square.add_action(Action::Click);
+                // Board clicks are suspended while a promotion is pending;
+                // the tree still describes the squares for reading.
+                if snapshot.promotion.is_none() {
+                    square.add_action(Action::Click);
+                }
                 let id = NodeId(SQUARE_BASE + index as u64);
                 grid.push_child(id);
                 nodes.push((id, square));
@@ -370,6 +389,11 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                 group.push_child(id);
                 nodes.push((id, choice));
             }
+            let mut cancel = Node::new(Role::Button);
+            cancel.set_label("Cancel promotion (Esc)");
+            cancel.add_action(Action::Click);
+            group.push_child(NodeId(PROMOTION_CANCEL));
+            nodes.push((NodeId(PROMOTION_CANCEL), cancel));
             root.push_child(NodeId(PROMOTION_GROUP));
             nodes.push((NodeId(PROMOTION_GROUP), group));
             focus = NodeId(PROMOTION_BASE);
@@ -478,13 +502,28 @@ fn status_text(snapshot: &Snapshot) -> String {
 #[cfg(target_os = "macos")]
 fn macos_content_view() -> Option<*mut c_void> {
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSApplication, NSView};
+    use objc2_app_kit::NSApplication;
     use objc2_foundation::MainThreadMarker;
 
     let marker = MainThreadMarker::new()?;
     let application = NSApplication::sharedApplication(marker);
-    let view: Retained<NSView> = application.keyWindow()?.contentView()?;
-    Some(Retained::as_ptr(&view) as *mut c_void)
+    if let Some(view) = application
+        .keyWindow()
+        .or_else(|| unsafe { application.mainWindow() })
+        .and_then(|window| window.contentView())
+    {
+        return Some(Retained::as_ptr(&view) as *mut c_void);
+    }
+    // Another app may own the key window while our canvas is still starting.
+    // Any of our windows with a content view is enough to host the adapter.
+    let windows = application.windows();
+    for index in 0..windows.count() {
+        let window = unsafe { windows.objectAtIndex(index) };
+        if let Some(view) = window.contentView() {
+            return Some(Retained::as_ptr(&view) as *mut c_void);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -524,6 +563,10 @@ mod tests {
         assert_eq!(
             action_to_command(PROMOTION_BASE + 3),
             Some(Command::Promote(3))
+        );
+        assert_eq!(
+            action_to_command(PROMOTION_CANCEL),
+            Some(Command::CancelPromotion)
         );
         // Non-actionable and out-of-range nodes produce no command.
         assert_eq!(action_to_command(ROOT), None);
@@ -609,10 +652,19 @@ mod tests {
         let mut snapshot = Snapshot::board(&Game::new(), &InputState::new());
         snapshot.promotion = Some((square_index(Square::E8), 1));
         let tree = build_tree(&snapshot);
-        assert_eq!(node(&tree, PROMOTION_GROUP).children().len(), 4);
+        assert_eq!(node(&tree, PROMOTION_GROUP).children().len(), 5);
         assert_eq!(node(&tree, PROMOTION_BASE).label(), Some("Queen (1)"));
         assert_eq!(node(&tree, PROMOTION_BASE + 3).label(), Some("Knight (4)"));
+        assert_eq!(
+            node(&tree, PROMOTION_CANCEL).label(),
+            Some("Cancel promotion (Esc)")
+        );
         assert_eq!(tree.focus.0, PROMOTION_BASE);
+        assert!(
+            !node(&tree, SQUARE_BASE + square_index(Square::D8) as u64)
+                .supports_action(Action::Click)
+        );
+        assert!(node(&tree, PROMOTION_CANCEL).supports_action(Action::Click));
     }
 
     #[test]

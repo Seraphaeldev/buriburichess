@@ -156,6 +156,7 @@ async fn main() {
                             &mut animations,
                             now,
                         ),
+                        Command::CancelPromotion => input.cancel_promotion(),
                     }
                 }
                 input.update(&mut game, &layout, &mut animations, now);
