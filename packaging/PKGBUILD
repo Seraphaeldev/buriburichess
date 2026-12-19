@@ -1,0 +1,33 @@
+# Build from a source tarball whose top-level directory is
+# buriburichess-0.1.0:
+#   cp -r buriburichess buriburichess-0.1.0
+#   tar --exclude=target -czf buriburichess-0.1.0.tar.gz buriburichess-0.1.0
+#   makepkg -si
+pkgname=buriburichess
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A lightweight, animated local chess game'
+arch=('x86_64' 'aarch64')
+url='https://github.com/sandhyaps/buriburichess'
+license=('GPL3')
+depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi' 'libxinerama' 'alsa-lib')
+makedepends=('cargo' 'rust')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "packaging/$pkgname.desktop" \
+    "$pkgdir/usr/share/applications/$pkgname.desktop"
+
+  for size in 16 32 48 64 128 256 512; do
+    install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/$pkgname.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/$pkgname.png"
+  done
+}

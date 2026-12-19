@@ -1,0 +1,485 @@
+//! Mouse and keyboard handling. Input only selects squares and sends moves to
+//! `Game`; all legality decisions stay in `game.rs`.
+
+use macroquad::input::{
+    KeyCode, MouseButton, is_key_pressed, is_mouse_button_pressed, is_mouse_button_released,
+    mouse_position,
+};
+use macroquad::math::Vec2;
+use shakmaty::{CastlingSide, Color as PieceColor, File, Piece, Rank, Role, Square};
+
+use crate::anim::{Animations, MoveAnimation};
+use crate::game::Game;
+use crate::ui::board::{BoardLayout, PROMOTION_ROLES, ViewState};
+use crate::ui::theme;
+
+const DRAG_THRESHOLD: f32 = 7.0;
+
+#[derive(Clone, Copy)]
+enum DragState {
+    Idle,
+    Pressed { from: Square },
+    Dragging { from: Square },
+}
+
+/// A pawn move waiting for the player to choose its promotion piece.
+#[derive(Clone, Copy)]
+struct PromotionPending {
+    from: Square,
+    to: Square,
+    mover: Piece,
+    color: PieceColor,
+    captured: Option<(Piece, Square, Vec2)>,
+}
+
+/// Persistent input state across frames.
+pub struct InputState {
+    selected: Option<Square>,
+    drag: DragState,
+    pointer: Vec2,
+    hovered: Option<Square>,
+    focus: Square,
+    keyboard_focus: bool,
+    pending_promotion: Option<PromotionPending>,
+    rejected: Option<(Square, f64)>,
+}
+
+impl InputState {
+    /// Creates an empty input state with the keyboard focus on e1.
+    pub fn new() -> Self {
+        Self {
+            selected: None,
+            drag: DragState::Idle,
+            pointer: Vec2::ZERO,
+            hovered: None,
+            focus: Square::E1,
+            keyboard_focus: false,
+            pending_promotion: None,
+            rejected: None,
+        }
+    }
+
+    /// Reads input for this frame, applies moves and queues their animations.
+    pub fn update(
+        &mut self,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+    ) {
+        if is_key_pressed(KeyCode::R) {
+            self.restart(game, animations);
+            return;
+        }
+
+        self.pointer = mouse_position().into();
+        self.hovered = layout.square_at(self.pointer);
+
+        if is_key_pressed(KeyCode::Escape) {
+            self.clear();
+            return;
+        }
+
+        if self.pending_promotion.is_some() {
+            let role = if is_key_pressed(KeyCode::Key1) {
+                Some(Role::Queen)
+            } else if is_key_pressed(KeyCode::Key2) {
+                Some(Role::Rook)
+            } else if is_key_pressed(KeyCode::Key3) {
+                Some(Role::Bishop)
+            } else if is_key_pressed(KeyCode::Key4) {
+                Some(Role::Knight)
+            } else {
+                None
+            };
+            if let Some(role) = role {
+                self.finish_promotion(game, layout, animations, role, now);
+                return;
+            }
+            if is_mouse_button_pressed(MouseButton::Left) {
+                let to = self
+                    .pending_promotion
+                    .map_or(Square::A1, |pending| pending.to);
+                for (index, candidate) in PROMOTION_ROLES.iter().enumerate() {
+                    if layout
+                        .promotion_choice(to, index, theme::text_scale())
+                        .contains(self.pointer)
+                    {
+                        self.finish_promotion(game, layout, animations, *candidate, now);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
+        if is_key_pressed(KeyCode::Left) {
+            self.move_focus(-1, 0);
+        }
+        if is_key_pressed(KeyCode::Right) {
+            self.move_focus(1, 0);
+        }
+        if is_key_pressed(KeyCode::Up) {
+            self.move_focus(0, 1);
+        }
+        if is_key_pressed(KeyCode::Down) {
+            self.move_focus(0, -1);
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+            self.on_activate(game, layout, animations, now);
+            return;
+        }
+
+        if is_mouse_button_pressed(MouseButton::Left) {
+            self.keyboard_focus = false;
+            self.on_press(game, self.hovered);
+        }
+
+        if let DragState::Pressed { from } = self.drag
+            && self.pointer.distance(layout.center(from)) >= DRAG_THRESHOLD
+        {
+            self.drag = DragState::Dragging { from };
+        }
+
+        if is_mouse_button_released(MouseButton::Left) {
+            self.on_release(game, layout, animations, self.hovered, now);
+        }
+
+        if game.is_game_over() {
+            self.clear();
+        }
+    }
+
+    /// What the board should draw on top of the position this frame.
+    pub fn view(&self) -> ViewState {
+        ViewState {
+            selected: self.selected,
+            hovered: self.hovered,
+            focus: self.keyboard_focus.then_some(self.focus),
+            promotion: self
+                .pending_promotion
+                .map(|pending| (pending.to, pending.color)),
+            rejected: self.rejected,
+        }
+    }
+
+    /// Returns the dragged piece's origin square and current screen position.
+    pub fn dragged_piece(&self) -> Option<(Square, Vec2)> {
+        match self.drag {
+            DragState::Dragging { from } => Some((from, self.pointer)),
+            DragState::Idle | DragState::Pressed { .. } => None,
+        }
+    }
+
+    /// The square holding keyboard and assistive focus.
+    pub fn focus_square(&self) -> Square {
+        self.focus
+    }
+
+    /// Acts on `square` exactly as Enter does on the focused square. Used by
+    /// assistive technology, so it also moves the visible focus there.
+    pub fn activate_square(
+        &mut self,
+        square: Square,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+    ) {
+        self.focus = square;
+        self.keyboard_focus = true;
+        self.on_activate(game, layout, animations, now);
+    }
+
+    /// Picks a promotion piece while the picker is open.
+    pub fn choose_promotion(
+        &mut self,
+        role: Role,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+    ) {
+        if self.pending_promotion.is_some() {
+            self.finish_promotion(game, layout, animations, role, now);
+        }
+    }
+
+    /// Restarts the game and clears transient selection and animation state.
+    pub fn restart(&mut self, game: &mut Game, animations: &mut Animations) {
+        game.reset();
+        animations.clear();
+        self.clear();
+    }
+
+    fn move_focus(&mut self, file_delta: i32, rank_delta: i32) {
+        let file = (self.focus.file().to_u32() as i32 + file_delta).clamp(0, 7);
+        let rank = (self.focus.rank().to_u32() as i32 + rank_delta).clamp(0, 7);
+        self.focus = Square::from_coords(File::new(file as u32), Rank::new(rank as u32));
+        self.keyboard_focus = true;
+    }
+
+    /// Enter or Space acts on the keyboard-focused square like a click.
+    fn on_activate(
+        &mut self,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+    ) {
+        let square = self.focus;
+        match self.selected {
+            None => {
+                if game
+                    .piece_at(square)
+                    .is_some_and(|piece| piece.color == game.turn())
+                {
+                    self.selected = Some(square);
+                } else {
+                    self.reject(square, now);
+                }
+            }
+            Some(from) if from == square => self.clear(),
+            Some(from) => self.try_commit(game, layout, animations, from, square, now),
+        }
+    }
+
+    fn on_press(&mut self, game: &Game, hovered: Option<Square>) {
+        let Some(square) = hovered else {
+            self.clear();
+            return;
+        };
+
+        if self.selected == Some(square) {
+            // Clicking the selected piece again clears the selection.
+            self.clear();
+            return;
+        }
+
+        let from = match self.selected {
+            Some(from) => from,
+            None => {
+                let is_own_piece = game
+                    .piece_at(square)
+                    .is_some_and(|piece| piece.color == game.turn());
+                if !is_own_piece {
+                    self.clear();
+                    return;
+                }
+                self.selected = Some(square);
+                square
+            }
+        };
+
+        self.drag = DragState::Pressed { from };
+    }
+
+    fn on_release(
+        &mut self,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        hovered: Option<Square>,
+        now: f64,
+    ) {
+        let drag = self.drag;
+        self.drag = DragState::Idle;
+        let (DragState::Pressed { from } | DragState::Dragging { from }) = drag else {
+            return;
+        };
+
+        let Some(to) = hovered else {
+            if matches!(drag, DragState::Pressed { .. }) {
+                self.selected = Some(from);
+            } else {
+                self.selected = None;
+            }
+            return;
+        };
+
+        self.try_commit(game, layout, animations, from, to, now);
+    }
+
+    /// Validates the move shape, opens the promotion picker if needed, then
+    /// plays through `Game` and queues the resulting animation.
+    fn try_commit(
+        &mut self,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        from: Square,
+        to: Square,
+        now: f64,
+    ) {
+        if to == from {
+            self.selected = Some(from);
+            return;
+        }
+        let Some(mover) = game.piece_at(from) else {
+            self.clear();
+            return;
+        };
+        let color = game.turn();
+        let is_pawn = mover.role == Role::Pawn;
+        let captured = Self::capture_snapshot(game, layout, from, to, is_pawn);
+
+        let promotion_rank = if color == PieceColor::White {
+            Rank::Eighth
+        } else {
+            Rank::First
+        };
+        if is_pawn && to.rank() == promotion_rank {
+            self.pending_promotion = Some(PromotionPending {
+                from,
+                to,
+                mover,
+                color,
+                captured,
+            });
+            return;
+        }
+
+        let castling = castling_side(from, to, Some(mover));
+        let rook = Self::rook_snapshot(game, castling, color);
+        if game.try_play(from, to).is_err() {
+            self.reject(to, now);
+            self.selected = Some(from);
+            return;
+        }
+
+        self.selected = None;
+        let landing = castling.map_or(to, |side| side.king_to(color));
+        Self::queue_move(
+            animations,
+            mover,
+            layout.center(from),
+            layout.center(landing),
+            landing,
+            captured,
+            now,
+        );
+        if let Some((rook_piece, rook_from, rook_to)) = rook {
+            Self::queue_move(
+                animations,
+                rook_piece,
+                layout.center(rook_from),
+                layout.center(rook_to),
+                rook_to,
+                None,
+                now,
+            );
+        }
+        if game.is_checkmate() {
+            animations.shake(now);
+        }
+    }
+
+    fn finish_promotion(
+        &mut self,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        role: Role,
+        now: f64,
+    ) {
+        let Some(pending) = self.pending_promotion.take() else {
+            return;
+        };
+        if game
+            .try_play_as(pending.from, pending.to, Some(role))
+            .is_err()
+        {
+            self.reject(pending.to, now);
+            self.clear();
+            return;
+        }
+        self.selected = None;
+        Self::queue_move(
+            animations,
+            pending.mover,
+            layout.center(pending.from),
+            layout.center(pending.to),
+            pending.to,
+            pending.captured,
+            now,
+        );
+        if game.is_checkmate() {
+            animations.shake(now);
+        }
+    }
+
+    fn capture_snapshot(
+        game: &Game,
+        layout: &BoardLayout,
+        from: Square,
+        to: Square,
+        is_pawn: bool,
+    ) -> Option<(Piece, Square, Vec2)> {
+        match game.piece_at(to) {
+            Some(piece) => Some((piece, to, layout.center(to))),
+            None if is_pawn && from.file() != to.file() => {
+                let square = Square::from_coords(to.file(), from.rank());
+                game.piece_at(square)
+                    .map(|piece| (piece, square, layout.center(square)))
+            }
+            None => None,
+        }
+    }
+
+    fn rook_snapshot(
+        game: &Game,
+        castling: Option<CastlingSide>,
+        color: PieceColor,
+    ) -> Option<(Piece, Square, Square)> {
+        let side = castling?;
+        let back_rank = if color == PieceColor::White {
+            Rank::First
+        } else {
+            Rank::Eighth
+        };
+        let rook_from = Square::from_coords(side.rook_to_file(), back_rank);
+        Some((game.piece_at(rook_from)?, rook_from, side.rook_to(color)))
+    }
+
+    fn queue_move(
+        animations: &mut Animations,
+        piece: Piece,
+        from: Vec2,
+        to: Vec2,
+        landing: Square,
+        capture: Option<(Piece, Square, Vec2)>,
+        now: f64,
+    ) {
+        animations.push(MoveAnimation::new(piece, from, to, landing, capture, now));
+    }
+
+    fn reject(&mut self, square: Square, now: f64) {
+        self.rejected = Some((square, now));
+    }
+
+    fn clear(&mut self) {
+        self.selected = None;
+        self.drag = DragState::Idle;
+        self.keyboard_focus = false;
+        self.pending_promotion = None;
+    }
+}
+
+/// Recognizes a castling move from the squares the user picked.
+fn castling_side(from: Square, to: Square, mover: Option<Piece>) -> Option<CastlingSide> {
+    let mover = mover?;
+    if mover.role != Role::King || from.file() != File::E {
+        return None;
+    }
+    match to.file() {
+        File::G => Some(CastlingSide::KingSide),
+        File::C => Some(CastlingSide::QueenSide),
+        _ => None,
+    }
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self::new()
+    }
+}

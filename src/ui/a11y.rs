@@ -1,0 +1,618 @@
+//! Screen-reader support for the canvas UI.
+//!
+//! macroquad draws every control into a GL canvas, so assistive technology sees
+//! nothing on its own. This module publishes an AccessKit tree describing the
+//! current screen and turns assistive actions back into the same commands the
+//! keyboard uses. No chess rules live here: legality still comes from shakmaty
+//! through [`crate::game::Game`].
+
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+
+use accesskit::{
+    Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Node, NodeId,
+    Role, TreeId, TreeInfo, TreeUpdate,
+};
+use macroquad::miniquad::window::schedule_update;
+use shakmaty::{Color, File, Rank, Role as PieceRole, Square};
+
+const ROOT: u64 = 1;
+const PROMPT: u64 = 10;
+const STATUS: u64 = 11;
+const HINT: u64 = 12;
+const GRID: u64 = 13;
+const RESTART: u64 = 14;
+const PROMOTION_GROUP: u64 = 15;
+const SQUARE_BASE: u64 = 100;
+const PROMOTION_BASE: u64 = 200;
+
+const SCREEN_SPLASH: u8 = 0;
+const SCREEN_TITLE: u8 = 1;
+const SCREEN_GAME: u8 = 2;
+
+const PIECE_NAMES: [&str; 7] = ["", "pawn", "knight", "bishop", "rook", "queen", "king"];
+const PROMOTION_NAMES: [&str; 4] = ["Queen", "Rook", "Bishop", "Knight"];
+const HINT_TEXT: &str =
+    "Click a piece then a square, or drag it. R = restart. Arrows + Enter also work.";
+
+/// A command issued by assistive technology. Main applies it to the same
+/// input state the keyboard drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Continue past the splash or title screen.
+    Dismiss,
+    /// Act on a board square, indexed rank 1 first, file a first.
+    Square(u8),
+    /// Pick one of the four promotion pieces, in [`PROMOTION_ROLES`] order.
+    Promote(u8),
+    /// Start a fresh game.
+    Restart,
+}
+
+/// Everything the accessibility tree needs, as plain comparable data.
+///
+/// Arrays keep snapshot comparison allocation-free in the frame loop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub screen: u8,
+    /// 0 = none, 1 = white, 2 = black.
+    pub turn: u8,
+    /// Per-square (colour, role) codes; 0,0 means empty.
+    pub pieces: [(u8, u8); 64],
+    pub selected: Option<u8>,
+    pub focus: Option<u8>,
+    pub legal: [bool; 64],
+    /// Promotion landing square and mover colour.
+    pub promotion: Option<(u8, u8)>,
+    pub check: bool,
+    pub checkmate: bool,
+    pub over: bool,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            screen: 0,
+            turn: 0,
+            pieces: [(0, 0); 64],
+            selected: None,
+            focus: None,
+            legal: [false; 64],
+            promotion: None,
+            check: false,
+            checkmate: false,
+            over: false,
+        }
+    }
+}
+
+impl Snapshot {
+    /// A splash or title snapshot; those screens expose one control.
+    pub fn first_run(is_splash: bool) -> Self {
+        Self {
+            screen: if is_splash {
+                SCREEN_SPLASH
+            } else {
+                SCREEN_TITLE
+            },
+            ..Self::default()
+        }
+    }
+
+    /// A board snapshot built from the game and input state.
+    pub fn board(game: &crate::game::Game, input: &super::input::InputState) -> Self {
+        let mut snapshot = Self {
+            screen: SCREEN_GAME,
+            turn: match game.turn() {
+                Color::White => 1,
+                Color::Black => 2,
+            },
+            check: game.is_check(),
+            checkmate: game.is_checkmate(),
+            over: game.is_game_over(),
+            ..Self::default()
+        };
+        for index in 0..64u8 {
+            let square = square_at(index);
+            if let Some(piece) = game.piece_at(square) {
+                snapshot.pieces[index as usize] = (color_code(piece.color), role_code(piece.role));
+            }
+        }
+        let view = input.view();
+        snapshot.selected = view.selected.map(square_index);
+        snapshot.focus = Some(square_index(input.focus_square()));
+        if let Some(from) = view.selected {
+            for target in game.legal_targets(from) {
+                snapshot.legal[square_index(target) as usize] = true;
+            }
+        }
+        snapshot.promotion = view
+            .promotion
+            .map(|(square, color)| (square_index(square), color_code(color)));
+        snapshot
+    }
+}
+
+/// Owns the platform adapter and the state it publishes.
+pub struct ScreenReader {
+    adapter: PlatformAdapter,
+    shared: Arc<Mutex<Shared>>,
+    last: Option<Snapshot>,
+}
+
+impl ScreenReader {
+    /// Creates the platform adapter. If no native view is available the tree
+    /// stays dormant; the rest of the game is unaffected.
+    pub fn new() -> Self {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        Self {
+            adapter: PlatformAdapter::new(&shared),
+            shared,
+            last: None,
+        }
+    }
+
+    /// Publishes `snapshot` if it differs from the last one. Assistive
+    /// technology can also ask for the whole tree at any time through the
+    /// activation handler, which reads the same shared snapshot.
+    pub fn update(&mut self, snapshot: Snapshot) {
+        if self.last.as_ref() == Some(&snapshot) {
+            return;
+        }
+        self.last = Some(snapshot.clone());
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.snapshot = snapshot.clone();
+        }
+        match &mut self.adapter {
+            #[cfg(target_os = "linux")]
+            PlatformAdapter::Unix(adapter) => adapter.update_if_active(|| build_tree(&snapshot)),
+            #[cfg(target_os = "macos")]
+            PlatformAdapter::Mac(adapter) => {
+                if let Some(events) = adapter.update_if_active(|| build_tree(&snapshot)) {
+                    events.raise();
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            PlatformAdapter::Dormant => {}
+        }
+    }
+
+    /// Returns actions queued by assistive technology since the last frame.
+    pub fn take_commands(&mut self) -> Vec<Command> {
+        match self.shared.lock() {
+            Ok(mut shared) => std::mem::take(&mut shared.commands),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+impl Default for ScreenReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    snapshot: Snapshot,
+    commands: Vec<Command>,
+}
+
+enum PlatformAdapter {
+    #[cfg(target_os = "linux")]
+    Unix(accesskit_unix::Adapter),
+    #[cfg(target_os = "macos")]
+    Mac(accesskit_macos::Adapter),
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Dormant,
+}
+
+impl PlatformAdapter {
+    fn new(shared: &Arc<Mutex<Shared>>) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self::Unix(accesskit_unix::Adapter::new(
+                InitialTree {
+                    shared: Arc::clone(shared),
+                },
+                Actions {
+                    shared: Arc::clone(shared),
+                },
+                Deactivate,
+            ))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            match macos_content_view() {
+                Some(view) => Self::Mac(unsafe {
+                    // AccessKit requires a live NSView to subclass for
+                    // NSAccessibility. The window exists by the time the
+                    // macroquad main body runs; we hold the view alive only
+                    // for this call.
+                    accesskit_macos::Adapter::new(
+                        view,
+                        true,
+                        Actions {
+                            shared: Arc::clone(shared),
+                        },
+                    )
+                }),
+                None => Self::Dormant,
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = shared;
+            Self::Dormant
+        }
+    }
+}
+
+/// Supplies a complete tree when a screen reader activates.
+struct InitialTree {
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl ActivationHandler for InitialTree {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        let shared = self.shared.lock().ok()?;
+        Some(build_tree(&shared.snapshot))
+    }
+}
+
+struct Actions {
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl ActionHandler for Actions {
+    fn do_action(&mut self, request: ActionRequest) {
+        // Focus and scroll requests describe navigation inside the tree; the
+        // tree's focus is driven by game state, so only clicks need replying to.
+        if request.action != Action::Click {
+            return;
+        }
+        if let Some(command) = action_to_command(request.target_node.0) {
+            if let Ok(mut shared) = self.shared.lock() {
+                shared.commands.push(command);
+            }
+            // The main loop blocks when idle, so wake it for this action.
+            // miniquad's schedule_update sends over a thread-safe channel.
+            schedule_update();
+        }
+    }
+}
+
+/// Maps a tree node to the game command it represents. Pure so it can be
+/// tested without a window.
+fn action_to_command(node: u64) -> Option<Command> {
+    match node {
+        PROMPT => Some(Command::Dismiss),
+        RESTART => Some(Command::Restart),
+        id if (SQUARE_BASE..SQUARE_BASE + 64).contains(&id) => {
+            Some(Command::Square((id - SQUARE_BASE) as u8))
+        }
+        id if (PROMOTION_BASE..PROMOTION_BASE + 4).contains(&id) => {
+            Some(Command::Promote((id - PROMOTION_BASE) as u8))
+        }
+        _ => None,
+    }
+}
+
+/// Linux adapters ask to drop cached state when no client is reading.
+struct Deactivate;
+
+impl DeactivationHandler for Deactivate {
+    fn deactivate_accessibility(&mut self) {}
+}
+
+/// Builds a complete tree for one snapshot.
+fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
+    let mut nodes: Vec<(NodeId, Node)> = Vec::with_capacity(80);
+    let mut root = Node::new(Role::Window);
+    root.set_label("buriburichess");
+
+    let mut focus = NodeId(ROOT);
+    if snapshot.screen == SCREEN_GAME {
+        let mut status = Node::new(Role::Status);
+        status.set_label(status_text(snapshot));
+        root.push_child(NodeId(STATUS));
+        nodes.push((NodeId(STATUS), status));
+
+        let mut hint = Node::new(Role::Label);
+        hint.set_value(HINT_TEXT);
+        root.push_child(NodeId(HINT));
+        nodes.push((NodeId(HINT), hint));
+
+        let mut grid = Node::new(Role::Group);
+        grid.set_label("Chess board");
+        for rank_index in (0..8u8).rev() {
+            for file_index in 0..8u8 {
+                let index = rank_index * 8 + file_index;
+                let mut square = Node::new(Role::Button);
+                square.set_label(square_label(snapshot, index));
+                let description = square_description(snapshot, index);
+                if !description.is_empty() {
+                    square.set_description(description);
+                }
+                if snapshot.selected == Some(index) {
+                    square.set_selected(true);
+                }
+                square.add_action(Action::Focus);
+                square.add_action(Action::Click);
+                let id = NodeId(SQUARE_BASE + index as u64);
+                grid.push_child(id);
+                nodes.push((id, square));
+                if snapshot.focus == Some(index) {
+                    focus = id;
+                }
+            }
+        }
+        root.push_child(NodeId(GRID));
+        nodes.push((NodeId(GRID), grid));
+
+        if let Some((_to, color)) = snapshot.promotion {
+            let mut group = Node::new(Role::Group);
+            group.set_label(format!("Promote the {} pawn", color_name(color)));
+            for (index, name) in PROMOTION_NAMES.iter().enumerate() {
+                let mut choice = Node::new(Role::Button);
+                choice.set_label(format!("{name} ({})", index + 1));
+                choice.add_action(Action::Focus);
+                choice.add_action(Action::Click);
+                let id = NodeId(PROMOTION_BASE + index as u64);
+                group.push_child(id);
+                nodes.push((id, choice));
+            }
+            root.push_child(NodeId(PROMOTION_GROUP));
+            nodes.push((NodeId(PROMOTION_GROUP), group));
+            focus = NodeId(PROMOTION_BASE);
+        }
+
+        let mut restart = Node::new(Role::Button);
+        restart.set_label("Restart game (R)");
+        restart.add_action(Action::Focus);
+        restart.add_action(Action::Click);
+        root.push_child(NodeId(RESTART));
+        nodes.push((NodeId(RESTART), restart));
+    } else {
+        let mut prompt = Node::new(Role::Button);
+        prompt.set_label(if snapshot.screen == SCREEN_SPLASH {
+            "buriburichess. Click or press any key to play."
+        } else {
+            "buriburichess. Click or press any key to start a local two-player game."
+        });
+        prompt.add_action(Action::Focus);
+        prompt.add_action(Action::Click);
+        root.push_child(NodeId(PROMPT));
+        nodes.push((NodeId(PROMPT), prompt));
+        focus = NodeId(PROMPT);
+    }
+
+    nodes.push((NodeId(ROOT), root));
+    TreeUpdate {
+        nodes,
+        tree: Some(TreeInfo::new(NodeId(ROOT))),
+        tree_id: TreeId::ROOT,
+        focus,
+    }
+}
+
+/// Converts a screen index (rank 1 first, file a first) to a shakmaty square.
+pub fn square_at(index: u8) -> Square {
+    Square::from_coords(File::new((index % 8) as u32), Rank::new((index / 8) as u32))
+}
+
+/// Converts a shakmaty square to a screen index.
+pub fn square_index(square: Square) -> u8 {
+    square.rank().to_u32() as u8 * 8 + square.file().to_u32() as u8
+}
+
+fn color_code(color: Color) -> u8 {
+    if color == Color::White { 1 } else { 2 }
+}
+
+fn color_name(code: u8) -> &'static str {
+    if code == 1 { "white" } else { "black" }
+}
+
+fn role_code(role: PieceRole) -> u8 {
+    match role {
+        PieceRole::Pawn => 1,
+        PieceRole::Knight => 2,
+        PieceRole::Bishop => 3,
+        PieceRole::Rook => 4,
+        PieceRole::Queen => 5,
+        PieceRole::King => 6,
+    }
+}
+
+fn square_label(snapshot: &Snapshot, index: u8) -> String {
+    let (file, rank) = (index % 8, index / 8 + 1);
+    let coordinate = format!("{}{}", (b'a' + file) as char, rank);
+    let (color, role) = snapshot.pieces[index as usize];
+    if role == 0 {
+        format!("{coordinate}, empty")
+    } else {
+        format!(
+            "{coordinate}, {} {}",
+            color_name(color),
+            PIECE_NAMES[role as usize]
+        )
+    }
+}
+
+fn square_description(snapshot: &Snapshot, index: u8) -> String {
+    let mut description = String::new();
+    if snapshot.legal[index as usize] {
+        description.push_str("Legal destination. ");
+    }
+    if snapshot.selected == Some(index) {
+        description.push_str("Selected. ");
+    }
+    if snapshot.focus == Some(index) {
+        description.push_str("Focused. ");
+    }
+    description
+}
+
+fn status_text(snapshot: &Snapshot) -> String {
+    let side = if snapshot.turn == 1 { "White" } else { "Black" };
+    if snapshot.checkmate {
+        let winner = if snapshot.turn == 1 { "Black" } else { "White" };
+        format!("Checkmate. {winner} wins. Press R to restart.")
+    } else if snapshot.over {
+        "Game over. The game is drawn. Press R to restart.".to_string()
+    } else if snapshot.check {
+        format!("{side} king is in check. {side} to move.")
+    } else {
+        format!("{side} to move.")
+    }
+}
+
+/// Returns the NSView that hosts the macroquad canvas, for the macOS adapter.
+#[cfg(target_os = "macos")]
+fn macos_content_view() -> Option<*mut c_void> {
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSApplication, NSView};
+    use objc2_foundation::MainThreadMarker;
+
+    let marker = MainThreadMarker::new()?;
+    let application = NSApplication::sharedApplication(marker);
+    let view: Retained<NSView> = application.keyWindow()?.contentView()?;
+    Some(Retained::as_ptr(&view) as *mut c_void)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+    use crate::ui::input::InputState;
+
+    fn node(tree: &TreeUpdate, id: u64) -> &Node {
+        &tree
+            .nodes
+            .iter()
+            .find(|(node_id, _)| node_id.0 == id)
+            .expect("node exists in tree")
+            .1
+    }
+
+    #[test]
+    fn square_index_roundtrips_for_all_64_squares() {
+        for index in 0..64u8 {
+            assert_eq!(square_index(square_at(index)), index);
+        }
+        assert_eq!(square_index(Square::E1), 4);
+        assert_eq!(square_index(Square::E8), 60);
+    }
+
+    #[test]
+    fn tree_nodes_map_to_game_commands() {
+        assert_eq!(action_to_command(PROMPT), Some(Command::Dismiss));
+        assert_eq!(action_to_command(RESTART), Some(Command::Restart));
+        assert_eq!(action_to_command(SQUARE_BASE), Some(Command::Square(0)));
+        assert_eq!(
+            action_to_command(SQUARE_BASE + 63),
+            Some(Command::Square(63))
+        );
+        assert_eq!(action_to_command(PROMOTION_BASE), Some(Command::Promote(0)));
+        assert_eq!(
+            action_to_command(PROMOTION_BASE + 3),
+            Some(Command::Promote(3))
+        );
+        // Non-actionable and out-of-range nodes produce no command.
+        assert_eq!(action_to_command(ROOT), None);
+        assert_eq!(action_to_command(SQUARE_BASE + 64), None);
+    }
+
+    #[test]
+    fn first_run_tree_exposes_one_clickable_prompt() {
+        let tree = build_tree(&Snapshot::first_run(true));
+        let prompt = node(&tree, PROMPT);
+        assert_eq!(prompt.role(), Role::Button);
+        assert!(prompt.label().unwrap().contains("buriburichess"));
+        assert!(prompt.supports_action(Action::Click));
+        assert_eq!(tree.focus.0, PROMPT);
+        assert_eq!(node(&tree, ROOT).children().len(), 1);
+    }
+
+    #[test]
+    fn board_tree_names_pieces_turn_and_controls() {
+        let snapshot = Snapshot::board(&Game::new(), &InputState::new());
+
+        assert_eq!(snapshot.turn, 1);
+        assert_eq!(snapshot.pieces[square_index(Square::E1) as usize], (1, 6));
+        assert_eq!(snapshot.pieces[square_index(Square::E2) as usize], (1, 1));
+        assert_eq!(snapshot.pieces[square_index(Square::E4) as usize], (0, 0));
+        assert_eq!(snapshot.focus, Some(square_index(Square::E1)));
+
+        let tree = build_tree(&snapshot);
+        assert!(
+            node(&tree, STATUS)
+                .label()
+                .unwrap()
+                .starts_with("White to move")
+        );
+        assert_eq!(node(&tree, GRID).children().len(), 64);
+        assert_eq!(
+            node(&tree, SQUARE_BASE + square_index(Square::E1) as u64).label(),
+            Some("e1, white king")
+        );
+        assert_eq!(
+            node(&tree, SQUARE_BASE + square_index(Square::E4) as u64).label(),
+            Some("e4, empty")
+        );
+        assert_eq!(node(&tree, RESTART).label(), Some("Restart game (R)"));
+        assert!(node(&tree, ROOT).children().contains(&NodeId(RESTART)));
+        assert!(!tree.nodes.iter().any(|(id, _)| id.0 == PROMOTION_GROUP));
+        assert_eq!(tree.focus.0, SQUARE_BASE + 4);
+    }
+
+    #[test]
+    fn board_snapshot_changes_after_a_move() {
+        let mut game = Game::new();
+        let before = Snapshot::board(&game, &InputState::new());
+        game.try_play(Square::E2, Square::E4).expect("legal move");
+        let after = Snapshot::board(&game, &InputState::new());
+        assert_ne!(before, after);
+        assert_eq!(after.turn, 2);
+        assert_eq!(after.pieces[square_index(Square::E2) as usize], (0, 0));
+        assert_eq!(after.pieces[square_index(Square::E4) as usize], (1, 1));
+    }
+
+    #[test]
+    fn promotion_tree_offers_four_choices_and_takes_focus() {
+        let mut snapshot = Snapshot::board(&Game::new(), &InputState::new());
+        snapshot.promotion = Some((square_index(Square::E8), 1));
+        let tree = build_tree(&snapshot);
+        assert_eq!(node(&tree, PROMOTION_GROUP).children().len(), 4);
+        assert_eq!(node(&tree, PROMOTION_BASE).label(), Some("Queen (1)"));
+        assert_eq!(node(&tree, PROMOTION_BASE + 3).label(), Some("Knight (4)"));
+        assert_eq!(tree.focus.0, PROMOTION_BASE);
+    }
+
+    #[test]
+    fn status_text_distinguishes_check_checkmate_draw_and_normal() {
+        let mut snapshot = Snapshot::first_run(false);
+        snapshot.screen = SCREEN_GAME;
+        snapshot.turn = 1;
+        assert_eq!(status_text(&snapshot), "White to move.");
+        snapshot.check = true;
+        assert_eq!(
+            status_text(&snapshot),
+            "White king is in check. White to move."
+        );
+        snapshot.checkmate = true;
+        assert_eq!(
+            status_text(&snapshot),
+            "Checkmate. Black wins. Press R to restart."
+        );
+        snapshot.check = false;
+        snapshot.checkmate = false;
+        snapshot.over = true;
+        assert_eq!(
+            status_text(&snapshot),
+            "Game over. The game is drawn. Press R to restart."
+        );
+    }
+}

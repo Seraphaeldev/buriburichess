@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="buriburichess mascot">
+  <rect x="44" y="164" width="112" height="16" rx="8" fill="#FFF6E5"/>
+    <rect x="54" y="148" width="92" height="20" rx="10" fill="#FFF6E5"/>
+    <path d="M82 92 C82 118 70 130 64 150 L136 150 C130 130 118 118 118 92 Z" fill="#FFF6E5"/>
+    <rect x="68" y="80" width="64" height="16" rx="8" fill="#FF5A6B"/>
+    <circle cx="100" cy="54" r="30" fill="#FFF6E5"/>
+    <ellipse cx="89" cy="53" rx="7" ry="8" fill="#1E1B3A"/>
+    <ellipse cx="111" cy="53" rx="7" ry="8" fill="#1E1B3A"/>
+    <circle cx="91" cy="54" r="3.5" fill="#FFF6E5"/>
+    <circle cx="113" cy="54" r="3.5" fill="#FFF6E5"/>
+    <path d="M80 40 L96 45 M120 40 L104 45" fill="none" stroke="#1E1B3A" stroke-width="5" stroke-linecap="round"/>
+    <path d="M91 68 Q100 76 109 68" fill="none" stroke="#FF5A6B" stroke-width="4" stroke-linecap="round"/>
+</svg>

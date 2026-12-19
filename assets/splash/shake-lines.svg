@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="buriburichess shake lines">
+  <g fill="none" stroke="#FF5A6B" stroke-width="8" stroke-linecap="round">
+    <path d="M36 52 Q24 64 36 76"/>
+    <path d="M22 42 Q4 64 22 86"/>
+    <path d="M164 52 Q176 64 164 76"/>
+    <path d="M178 42 Q196 64 178 86"/>
+  </g>
+</svg>

@@ -1,0 +1,48 @@
+[package]
+name = "buriburichess"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight, animated desktop chess game"
+license = "GPL-3.0-or-later"
+
+[package.metadata.bundle]
+name = "buriburichess"
+identifier = "io.github.sandhyaps.buriburichess"
+icon = [
+    "packaging/icons/hicolor/32x32/apps/buriburichess.png",
+    "packaging/icons/hicolor/128x128/apps/buriburichess.png",
+    "packaging/icons/hicolor/256x256/apps/buriburichess.png",
+]
+category = "Board Game"
+short_description = "A lightweight, animated chess game"
+long_description = "A local two-player chess game with cartoony vector pieces and smooth move animations. Chess rules are provided by shakmaty."
+
+[package.metadata.bundle.linux]
+startup_wm_class = "buriburichess"
+use_terminal = false
+
+[package.metadata.bundle.osx]
+minimum_system_version = "10.13"
+
+[dependencies]
+accesskit = "0.25.2"
+macroquad = "0.4.16"
+shakmaty = "0.30.3"
+
+# Screen-reader support. AccessKit publishes one tree to AT-SPI on Linux and
+# NSAccessibility on macOS; neither adds a runtime asset or a window toolkit.
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = "0.24.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = "0.27.3"
+objc2 = "0.5.3"
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSView", "NSWindow"] }
+objc2-foundation = "0.2.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

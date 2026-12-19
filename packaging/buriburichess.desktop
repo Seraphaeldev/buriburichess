@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=buriburichess
+GenericName=Chess Game
+Comment=A lightweight, animated chess game
+Exec=buriburichess
+Icon=buriburichess
+Terminal=false
+Categories=Game;BoardGame;
+Keywords=chess;game;board;
+StartupWMClass=buriburichess
