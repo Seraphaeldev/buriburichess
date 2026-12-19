@@ -3,7 +3,7 @@ name = "buriburichess"
 version = "0.1.0"
 edition = "2024"
 description = "A lightweight, animated desktop chess game"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 
 [package.metadata.bundle]
 name = "buriburichess"

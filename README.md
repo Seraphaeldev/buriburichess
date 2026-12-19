@@ -2,7 +2,7 @@
 
 A small, animated desktop chess game written in Rust.
 
-- Platforms: Linux and macOS .
+- Platforms: Linux and macOS.
 - Local two-player play on one machine.
 - Chess rules (legality, check, mate, draws, promotion) are handled by [`shakmaty`](https://crates.io/crates/shakmaty).
 - Rendering/input/windowing use [`macroquad`](https://crates.io/crates/macroquad).
@@ -45,4 +45,4 @@ See [`packaging/README.md`](packaging/README.md) for the Arch PKGBUILD/desktop f
 
 ## License
 
-GPL-3.0-or-later. See [`LICENSE`](LICENSE).
+Apache-2.0. See [`LICENSE`](LICENSE).
