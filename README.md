@@ -1,12 +1,28 @@
 # buriburichess
 
-A small, animated desktop chess game written in Rust.
+[![Build](https://github.com/Seraphaeldev/buriburichess/actions/workflows/build.yml/badge.svg)](https://github.com/Seraphaeldev/buriburichess/actions/workflows/build.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-- Platforms: Linux and macOS.
-- Local two-player play on one machine.
-- Chess rules (legality, check, mate, draws, promotion) are handled by [`shakmaty`](https://crates.io/crates/shakmaty).
-- Rendering/input/windowing use [`macroquad`](https://crates.io/crates/macroquad).
-- Screen-reader tree is published with AccessKit (AT-SPI on Linux, NSAccessibility on macOS).
+A lightweight, animated desktop chess game written in Rust.
+
+## Features
+
+- Local two-player chess on one machine
+- Legal move validation, check/checkmate, draws, and promotion via [`shakmaty`](https://crates.io/crates/shakmaty)
+- Animated board and pieces rendered with [`macroquad`](https://crates.io/crates/macroquad)
+- Mouse and keyboard controls (keyboard-only play supported)
+- Screen-reader accessibility tree via AccessKit (AT-SPI on Linux, NSAccessibility on macOS)
+- Small release build with embedded assets (no runtime asset directory)
+
+## Platforms
+
+- Linux
+- macOS (Apple Silicon and Intel)
+
+## Requirements
+
+- Rust stable toolchain (`edition = 2024`)
+- Linux build/runtime libraries: X11, Xcursor, Xi, Xinerama, and ALSA (see [`packaging/README.md`](packaging/README.md))
 
 ## Run
 
@@ -16,33 +32,34 @@ cargo run --release
 
 ## Controls
 
-- Mouse: click a piece, then a destination square (or drag and drop).
-- Keyboard: arrow keys move focus, `Enter`/`Space` selects/moves, `Esc` clears selection, `R` restarts.
-- Promotion: pick queen/rook/bishop/knight with the mouse or keys `1`-`4`.
-
-## Accessibility
-
-A screen-reader tree is published with AccessKit. On Linux it is exposed over
-AT-SPI (Orca). On macOS, VoiceOver attachment is best-effort: macroquad shows
-and focuses its canvas before game code runs, while AccessKit's subclassing
-adapter prefers earlier installation. When attachment is not possible the game
-remains fully playable, just without the screen-reader tree.
+- **Mouse:** click a piece, then a destination square (or drag and drop)
+- **Keyboard:** arrow keys move focus, `Enter`/`Space` selects or moves, `Esc` clears selection, `R` restarts
+- **Promotion:** choose queen/rook/bishop/knight with the mouse or keys `1`–`4`
 
 ## Build
 
 ```sh
 cargo fmt -- --check
-cargo test
+cargo test --locked
 cargo clippy --all-targets -- -D warnings
-cargo build --release
+cargo build --release --locked
 ```
 
-The release profile is configured for a small binary (`lto = "thin"`, `panic = "abort"`, `strip = true`).
+The release profile is tuned for a small binary (`lto = "thin"`, `panic = "abort"`, `strip = true`).
+
+## Accessibility
+
+A screen-reader tree is published with AccessKit. On Linux it is exposed over
+AT-SPI (Orca). On macOS, VoiceOver attachment is best-effort because macroquad
+shows and focuses its canvas before game code runs, while AccessKit's
+subclassing adapter prefers earlier installation. When attachment is not
+possible, the game remains fully playable without the screen-reader tree.
 
 ## Packaging
 
-See [`packaging/README.md`](packaging/README.md) for the Arch PKGBUILD/desktop files and macOS `.app` bundling notes.
+See [`packaging/README.md`](packaging/README.md) for the Linux installer,
+Arch `PKGBUILD`, and macOS `.app` bundling instructions.
 
 ## License
 
-Apache-2.0. See [`LICENSE`](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE).
