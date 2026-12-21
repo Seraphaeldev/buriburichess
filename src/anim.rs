@@ -17,6 +17,8 @@ pub const SPLASH_WIGGLE_PERIOD: f32 = 1.8;
 pub const SPLASH_WIGGLE_DEGREES: f32 = 3.0;
 /// Length of the fade from splash to title, and from title to the game.
 pub const SCREEN_FADE: f32 = 0.35;
+/// Length of the board turn that hands the game to the other side.
+pub const BOARD_TURN_DURATION: f32 = 0.48;
 
 const MAX_MOVES: usize = 8;
 
@@ -136,6 +138,19 @@ mod tests {
         assert!(!animations.busy(2.0));
         assert_eq!(animations.check_pulse(2.0), None);
     }
+
+    #[test]
+    fn board_turn_moves_from_one_side_to_the_other() {
+        let mut animations = Animations::new();
+        animations.turn(false, true, 5.0);
+        assert!(animations.board_turning(5.0));
+        assert!((animations.board_flip(false, 5.0) - 0.0).abs() < 1e-6);
+        assert!((animations.board_flip(true, 5.0 + BOARD_TURN_DURATION as f64) - 1.0).abs() < 1e-6);
+
+        animations.update(5.0 + BOARD_TURN_DURATION as f64);
+        assert!(!animations.board_turning(5.0 + BOARD_TURN_DURATION as f64));
+        assert!((animations.board_flip(true, 6.0) - 1.0).abs() < 1e-6);
+    }
 }
 
 /// One in-flight move animation.
@@ -209,11 +224,14 @@ impl MoveAnimation {
     }
 }
 
-/// Animation state: a small move queue plus an optional screen shake.
+/// Animation state: a small move queue, a board turn and optional effects.
 pub struct Animations {
     moves: [Option<MoveAnimation>; MAX_MOVES],
     shake_start: Option<f64>,
     check_start: Option<f64>,
+    turn_start: Option<f64>,
+    turn_from: bool,
+    turn_to: bool,
 }
 
 impl Default for Animations {
@@ -229,6 +247,9 @@ impl Animations {
             moves: [None; MAX_MOVES],
             shake_start: None,
             check_start: None,
+            turn_start: None,
+            turn_from: false,
+            turn_to: false,
         }
     }
 
@@ -237,6 +258,7 @@ impl Animations {
         self.moves = [None; MAX_MOVES];
         self.shake_start = None;
         self.check_start = None;
+        self.turn_start = None;
     }
 
     /// Queues a move slide if a slot is free.
@@ -254,6 +276,32 @@ impl Animations {
     /// Starts the checked king's highlight pulse.
     pub fn check(&mut self, now: f64) {
         self.check_start = Some(now);
+    }
+
+    /// Starts a board turn from one side to the other.
+    pub fn turn(&mut self, from: bool, to: bool, now: f64) {
+        self.turn_start = Some(now);
+        self.turn_from = from;
+        self.turn_to = to;
+    }
+
+    /// True while the board is turning.
+    pub fn board_turning(&self, now: f64) -> bool {
+        self.turn_start
+            .is_some_and(|start| now - start < BOARD_TURN_DURATION as f64)
+    }
+
+    /// Continuous board orientation: 0 is White's side, 1 is Black's side.
+    /// `settled` is the orientation to use once no turn is in flight.
+    pub fn board_flip(&self, settled: bool, now: f64) -> f32 {
+        let Some(start) = self.turn_start else {
+            return if settled { 1.0 } else { 0.0 };
+        };
+        let elapsed = ((now - start) / BOARD_TURN_DURATION as f64) as f32;
+        let t = ease_in_out_sine(elapsed);
+        let from = if self.turn_from { 1.0 } else { 0.0 };
+        let to = if self.turn_to { 1.0 } else { 0.0 };
+        from + (to - from) * t
     }
 
     /// Opacity envelope of the check pulse, or `None` when it has ended.
@@ -286,15 +334,25 @@ impl Animations {
         {
             self.check_start = None;
         }
+        if self
+            .turn_start
+            .is_some_and(|start| now - start >= BOARD_TURN_DURATION as f64)
+        {
+            self.turn_start = None;
+        }
+    }
+
+    /// True while at least one piece is still sliding.
+    pub fn moves_busy(&self, now: f64) -> bool {
+        self.moves().any(|animation| !animation.finished(now))
     }
 
     /// Reports whether the event loop must keep drawing frames.
     pub fn busy(&self, now: f64) -> bool {
-        self.moves
-            .iter()
-            .any(|slot| slot.is_some_and(|animation| !animation.finished(now)))
+        self.moves_busy(now)
             || self.shake_start.is_some()
             || self.check_start.is_some()
+            || self.turn_start.is_some()
     }
 
     /// Iterates over live move animations.

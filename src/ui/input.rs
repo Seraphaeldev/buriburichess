@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn illegal_pawn_move_to_the_last_rank_does_not_open_the_picker() {
         let mut game = Game::new();
-        let layout = BoardLayout::new(900.0, 760.0);
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
         let mut animations = Animations::new();
         let mut input = InputState::new();
 
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn assistive_board_actions_do_not_replace_a_pending_promotion() {
         let mut game = Game::new();
-        let layout = BoardLayout::new(900.0, 760.0);
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
         let mut animations = Animations::new();
         let mut input = InputState::new();
         input.pending_promotion = Some(PromotionPending {

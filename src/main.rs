@@ -13,6 +13,7 @@ use macroquad::miniquad::window::schedule_update;
 use macroquad::text::{draw_text, measure_text};
 use macroquad::time::get_time;
 use macroquad::window::{clear_background, next_frame, screen_height, screen_width};
+use shakmaty::Color as PieceColor;
 
 use crate::anim::{Animations, SCREEN_FADE, SplashTween, ease_in_out_sine};
 use crate::game::Game;
@@ -95,6 +96,8 @@ async fn main() {
     let mut animations = Animations::new();
     let mut screen = Screen::Splash(SplashTween::new(get_time()));
     let mut reader = ScreenReader::new();
+    let mut board_flipped = false;
+    let mut pending_commands: Vec<Command> = Vec::new();
 
     loop {
         let now = get_time();
@@ -137,34 +140,51 @@ async fn main() {
                 }
             }
             Screen::Game => {
-                let layout = BoardLayout::new(screen_width(), screen_height());
-                for command in commands {
-                    match command {
-                        Command::Dismiss => {}
-                        Command::Restart => input.restart(&mut game, &mut animations),
-                        Command::Square(index) => input.activate_square(
-                            square_at(index),
-                            &mut game,
-                            &layout,
-                            &mut animations,
-                            now,
-                        ),
-                        Command::Promote(index) => input.choose_promotion(
-                            PROMOTION_ROLES[(index as usize).min(PROMOTION_ROLES.len() - 1)],
-                            &mut game,
-                            &layout,
-                            &mut animations,
-                            now,
-                        ),
-                        Command::CancelPromotion => input.cancel_promotion(),
+                let layout =
+                    BoardLayout::new_oriented(screen_width(), screen_height(), board_flipped);
+                let turning = animations.board_turning(now);
+                pending_commands.extend(commands);
+                if !turning {
+                    for command in pending_commands.drain(..) {
+                        match command {
+                            Command::Dismiss => {}
+                            Command::Restart => input.restart(&mut game, &mut animations),
+                            Command::Square(index) => input.activate_square(
+                                square_at(index),
+                                &mut game,
+                                &layout,
+                                &mut animations,
+                                now,
+                            ),
+                            Command::Promote(index) => input.choose_promotion(
+                                PROMOTION_ROLES[(index as usize).min(PROMOTION_ROLES.len() - 1)],
+                                &mut game,
+                                &layout,
+                                &mut animations,
+                                now,
+                            ),
+                            Command::CancelPromotion => input.cancel_promotion(),
+                        }
                     }
+                    input.update(&mut game, &layout, &mut animations, now);
                 }
-                input.update(&mut game, &layout, &mut animations, now);
                 animations.update(now);
+
+                // Wait for the piece slide before handing the board to the
+                // other side; the slide's endpoints belong to the old view.
+                let wanted_flip = game.turn() == PieceColor::Black;
+                if !animations.board_turning(now)
+                    && !animations.moves_busy(now)
+                    && wanted_flip != board_flipped
+                {
+                    animations.turn(board_flipped, wanted_flip, now);
+                    board_flipped = wanted_flip;
+                }
 
                 let dragged = input.dragged_piece();
                 let view = input.view();
-                let draw_layout = layout.shifted(animations.shake_offset(now));
+                let flip = animations.board_flip(board_flipped, now);
+                let draw_layout = layout.shifted(animations.shake_offset(now)).with_flip(flip);
 
                 clear_background(theme::BACKGROUND);
                 draw_layout.draw(
