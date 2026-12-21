@@ -342,34 +342,49 @@ impl BoardLayout {
         }
     }
 
+    fn coord_color(square_is_light: bool, alpha: f32) -> Color {
+        let base = if square_is_light {
+            theme::BOARD_DARK
+        } else {
+            theme::BOARD_LIGHT
+        };
+        Color { a: alpha, ..base }
+    }
+
     fn draw_coordinates(&self, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
-        // Coordinates live in the black margin, where MUTED has strong
-        // contrast instead of the low contrast it has on a light square.
-        let font_size = (self.square * 0.22).min(self.origin.x - 10.0).max(9.0);
-        let color = Color {
-            a: theme::MUTED.a * alpha,
-            ..theme::MUTED
-        };
-        for index in 0..8 {
-            let file_label = FILE_LABELS[index as usize];
+        // Lichess-style coordinates: inside the board, alternating by square color.
+        let font_size = (self.square * 0.16).max(8.0);
+        let pad = self.square * 0.04;
+        for index in 0..8u32 {
+            let file = if self.flipped() { 7 - index } else { index };
+            let rank = if self.flipped() { index } else { 7 - index };
+            let bottom_rank: u32 = if self.flipped() { 7 } else { 0 };
+            let left_file: u32 = if self.flipped() { 7 } else { 0 };
+
+            let file_label = FILE_LABELS[file as usize];
             let file_width = measure_text(file_label, None, font_size as u16, 1.0).width;
+            let file_square_is_light = (file + bottom_rank).is_multiple_of(2);
+            let file_color = Self::coord_color(file_square_is_light, alpha);
             draw_text(
                 file_label,
-                self.origin.x + (index as f32 + 0.5) * self.square - file_width * 0.5,
-                self.origin.y + 8.0 * self.square + font_size + 6.0,
+                self.origin.x + (index as f32 + 1.0) * self.square - file_width - pad,
+                self.origin.y + 8.0 * self.square - pad,
                 font_size,
-                color,
+                file_color,
             );
-            let rank_label = RANK_LABELS[index as usize];
+
+            let rank_label = RANK_LABELS[rank as usize];
+            let rank_square_is_light = (left_file + rank).is_multiple_of(2);
+            let rank_color = Self::coord_color(rank_square_is_light, alpha);
             draw_text(
                 rank_label,
-                self.origin.x - font_size - 8.0,
-                self.origin.y + (7.0 - index as f32 + 0.5) * self.square + font_size * 0.35,
+                self.origin.x + pad,
+                self.origin.y + index as f32 * self.square + font_size + pad * 0.5,
                 font_size,
-                color,
+                rank_color,
             );
         }
     }
