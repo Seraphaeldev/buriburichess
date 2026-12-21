@@ -84,6 +84,16 @@ impl BoardLayout {
         }
     }
 
+    /// Top-left origin of the board.
+    pub fn origin(&self) -> Vec2 {
+        self.origin
+    }
+
+    /// Size of one square in pixels.
+    pub fn square(&self) -> f32 {
+        self.square
+    }
+
     /// Center of the board, used as the pivot for a turn.
     fn board_center(&self) -> Vec2 {
         Vec2::new(
@@ -308,6 +318,20 @@ impl BoardLayout {
                 }
                 if let Some(piece) = game.piece_at(square) {
                     self.draw_sprite(sprites, self.rotated_center(square, angle), piece, 1.0, 1.0);
+                }
+            }
+        }
+    }
+
+    /// Draws an editor board (no game state / highlights).
+    pub fn draw_editor(&self, board: &shakmaty::Board, sprites: &PieceSprites) {
+        self.draw_squares();
+        self.draw_coordinates(1.0);
+        for rank in 0..8 {
+            for file in 0..8 {
+                let square = Square::from_coords(File::new(file), Rank::new(rank));
+                if let Some(piece) = board.piece_at(square) {
+                    self.draw_sprite(sprites, self.center(square), piece, 1.0, 1.0);
                 }
             }
         }

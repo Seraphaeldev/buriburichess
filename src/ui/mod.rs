@@ -3,6 +3,7 @@
 
 pub mod a11y;
 pub mod board;
+pub mod editor;
 pub mod input;
 pub mod menu;
 pub mod pieces;

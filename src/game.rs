@@ -6,7 +6,9 @@
 
 use std::collections::HashMap;
 
-use shakmaty::{Board, Chess, Color, Move, Piece, Position, Role, Square};
+use shakmaty::{
+    Board, CastlingMode, Chess, Color, FromSetup, Move, Piece, Position, Role, Setup, Square,
+};
 
 /// Why a requested move could not be played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,13 +23,29 @@ pub enum MoveError {
     GameOver,
 }
 
-/// A local two-player game.
-pub struct Game {
+#[derive(Clone)]
+struct Snapshot {
     position: Chess,
     last_move: Option<Move>,
-    /// Occurrences of each position, keyed by shakmaty's FIDE repetition
-    /// identity. The starting position is counted once.
     occurrences: HashMap<Chess, u8>,
+}
+
+impl Snapshot {
+    fn from_position(position: Chess) -> Self {
+        let mut occurrences = HashMap::new();
+        occurrences.insert(position.clone(), 1);
+        Self {
+            position,
+            last_move: None,
+            occurrences,
+        }
+    }
+}
+
+/// A local two-player game with move history for analysis navigation.
+pub struct Game {
+    history: Vec<Snapshot>,
+    cursor: usize,
 }
 
 impl Default for Game {
@@ -45,12 +63,9 @@ impl Game {
     /// Starts a game from an arbitrary position, counting it once.
     #[allow(dead_code)]
     fn from_position(position: Chess) -> Self {
-        let mut occurrences = HashMap::new();
-        occurrences.insert(position.clone(), 1);
         Self {
-            position,
-            last_move: None,
-            occurrences,
+            history: vec![Snapshot::from_position(position)],
+            cursor: 0,
         }
     }
 
@@ -59,22 +74,36 @@ impl Game {
         *self = Self::new();
     }
 
+    /// Builds a game from an editor board and side to move.
+    pub fn from_editor(board: Board, turn: Color) -> Result<Self, String> {
+        let mut setup = Setup::empty();
+        setup.board = board;
+        setup.turn = turn;
+        let position = Chess::from_setup(setup, CastlingMode::Standard)
+            .map_err(|e| format!("invalid position: {e}"))?;
+        Ok(Self::from_position(position))
+    }
+
+    fn current(&self) -> &Snapshot {
+        &self.history[self.cursor]
+    }
+
     /// Returns the underlying shakmaty position.
     ///
     /// Used by tests and, in later milestones, by the AI search.
     #[allow(dead_code)]
     pub fn position(&self) -> &Chess {
-        &self.position
+        &self.current().position
     }
 
     /// Returns the current board.
     pub fn board(&self) -> &Board {
-        self.position.board()
+        self.position().board()
     }
 
     /// Returns the side to move.
     pub fn turn(&self) -> Color {
-        self.position.turn()
+        self.position().turn()
     }
 
     /// Returns the piece on `square`, if any.
@@ -84,22 +113,24 @@ impl Game {
 
     /// Returns the most recently played move, if any.
     pub fn last_move(&self) -> Option<Move> {
-        self.last_move
+        self.current().last_move
     }
 
     /// Reports whether the game is over: shakmaty's terminal conditions plus
     /// the two automatic draws shakmaty does not track (fivefold repetition
     /// and 150 half-moves without a pawn move or capture).
     pub fn is_game_over(&self) -> bool {
-        self.position.is_game_over()
+        self.position().is_game_over()
             || self.is_fivefold_repetition()
             || self.is_seventy_five_move_draw()
     }
 
     /// True once any position has occurred five times, counting the start.
     fn is_fivefold_repetition(&self) -> bool {
-        self.occurrences
-            .get(&self.position)
+        let current = self.current();
+        current
+            .occurrences
+            .get(&current.position)
             .is_some_and(|&count| count >= 5)
     }
 
@@ -108,17 +139,61 @@ impl Game {
     /// the final move ends the game, so it is excluded here; shakmaty still
     /// reports the position as over through `is_game_over()`.
     fn is_seventy_five_move_draw(&self) -> bool {
-        self.position.halfmoves() >= 150 && !self.position.is_checkmate()
+        self.position().halfmoves() >= 150 && !self.position().is_checkmate()
     }
 
     /// Reports whether the side to move is checkmated.
     pub fn is_checkmate(&self) -> bool {
-        self.position.is_checkmate()
+        self.position().is_checkmate()
     }
 
     /// Reports whether the side to move is in check.
     pub fn is_check(&self) -> bool {
-        self.position.is_check()
+        self.position().is_check()
+    }
+
+    /// Current ply index (0 = starting position).
+    pub fn ply(&self) -> usize {
+        self.cursor
+    }
+
+    /// Total plies in history including the starting position.
+    pub fn ply_count(&self) -> usize {
+        self.history.len()
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.cursor + 1 < self.history.len()
+    }
+
+    pub fn go_back(&mut self) -> bool {
+        if self.can_go_back() {
+            self.cursor -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn go_forward(&mut self) -> bool {
+        if self.can_go_forward() {
+            self.cursor += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn go_start(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn go_end(&mut self) {
+        self.cursor = self.history.len() - 1;
     }
 
     /// Attempts to play a move from `from` to `to`, promoting to a queen.
@@ -149,11 +224,18 @@ impl Game {
         let chosen = self
             .find_move(from, to, piece.color, promotion)
             .ok_or(MoveError::Illegal)?;
+        // If browsing history, playing a move branches from the current ply.
+        if self.cursor + 1 != self.history.len() {
+            self.history.truncate(self.cursor + 1);
+        }
+        let mut next = self.current().clone();
         // `chosen` came from this position's legal moves, so the unchecked
         // play cannot violate chess rules. This avoids consuming the position.
-        self.position.play_unchecked(chosen);
-        *self.occurrences.entry(self.position.clone()).or_insert(0) += 1;
-        self.last_move = Some(chosen);
+        next.position.play_unchecked(chosen);
+        *next.occurrences.entry(next.position.clone()).or_insert(0) += 1;
+        next.last_move = Some(chosen);
+        self.history.push(next);
+        self.cursor += 1;
         Ok(chosen)
     }
 
@@ -162,7 +244,7 @@ impl Game {
     pub fn legal_targets(&self, from: Square) -> impl Iterator<Item = Square> {
         let over = self.is_game_over();
         let color = self.turn();
-        self.position
+        self.position()
             .legal_moves()
             .into_iter()
             .filter(move |candidate| !over && candidate.from() == Some(from))
@@ -177,7 +259,7 @@ impl Game {
         promotion: Option<Role>,
     ) -> Option<Move> {
         let mut fallback = None;
-        for candidate in self.position.legal_moves() {
+        for candidate in self.position().legal_moves() {
             if candidate.from() != Some(from) || king_landing_square(candidate, color) != Some(to) {
                 continue;
             }

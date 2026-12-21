@@ -485,7 +485,7 @@ impl InputState {
         self.rejected = Some((square, now));
     }
 
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.selected = None;
         self.drag = DragState::Idle;
         self.keyboard_focus = false;
