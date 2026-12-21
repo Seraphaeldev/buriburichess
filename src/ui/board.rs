@@ -346,8 +346,8 @@ impl BoardLayout {
         if alpha <= 0.0 {
             return;
         }
-        // Coordinates live in the navy margin, where MUTED has 9.7:1 contrast
-        // instead of the 1.3:1 it has on a light square.
+        // Coordinates live in the black margin, where MUTED has strong
+        // contrast instead of the low contrast it has on a light square.
         let font_size = (self.square * 0.22).min(self.origin.x - 10.0).max(9.0);
         let color = Color {
             a: theme::MUTED.a * alpha,
@@ -423,7 +423,7 @@ impl BoardLayout {
                 rect.y - 5.0,
                 rect.w + 10.0,
                 rect.h + 10.0,
-                theme::NAVY,
+                theme::GAME_BG,
             );
             draw_rectangle_lines(
                 rect.x - 5.0,

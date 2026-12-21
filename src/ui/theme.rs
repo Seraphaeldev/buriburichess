@@ -3,10 +3,12 @@
 use macroquad::color::Color;
 use macroquad::window::{screen_height, screen_width};
 
-/// Official brand navy, shared by the splash and the game view.
+/// Official brand navy, used by the splash and title screens.
 pub const NAVY: Color = Color::from_rgba(30, 27, 58, 255);
+/// Black game surface and overlays.
+pub const GAME_BG: Color = Color::from_rgba(0, 0, 0, 255);
 /// Window background.
-pub const BACKGROUND: Color = NAVY;
+pub const BACKGROUND: Color = GAME_BG;
 /// Deep navy behind the splash and title screens.
 pub const SPLASH_BG: Color = NAVY;
 /// Light board square (classic cream).
