@@ -9,10 +9,10 @@ pub const NAVY: Color = Color::from_rgba(30, 27, 58, 255);
 pub const BACKGROUND: Color = NAVY;
 /// Deep navy behind the splash and title screens.
 pub const SPLASH_BG: Color = NAVY;
-/// Light board square.
-pub const BOARD_LIGHT: Color = Color::from_rgba(240, 224, 188, 255);
-/// Dark board square.
-pub const BOARD_DARK: Color = Color::from_rgba(104, 145, 98, 255);
+/// Light board square (classic cream).
+pub const BOARD_LIGHT: Color = Color::from_rgba(240, 217, 181, 255);
+/// Dark board square (classic brown).
+pub const BOARD_DARK: Color = Color::from_rgba(181, 136, 99, 255);
 /// Highlight for the last move's origin and destination.
 pub const SELECTION: Color = Color::from_rgba(255, 209, 82, 110);
 /// Highlight for the currently selected square.
