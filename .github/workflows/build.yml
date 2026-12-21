@@ -4,17 +4,28 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - name: Install system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxcursor-dev \
             libxi-dev libxinerama-dev libasound2-dev libudev-dev
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
       # Cargo.lock is committed, so --locked resolves on a clean checkout.
       - name: Verify tracked lockfile
         run: cargo metadata --locked --format-version 1 > /dev/null
@@ -24,21 +35,31 @@ jobs:
       # a tar archive keeps the binary runnable after download.
       - name: Archive Linux binary
         run: tar -czf buriburichess-linux.tar.gz -C target/release buriburichess
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: buriburichess-linux
           path: buriburichess-linux.tar.gz
 
   macos:
-    runs-on: macos-latest
+    # The ARM64 `macos-latest` pool has frequent capacity failures (the job
+    # is cancelled before any step runs). Intel runners cross-compile both
+    # Apple targets with the same SDK, so use them for a reliable universal
+    # build.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin,aarch64-apple-darwin
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build universal .app bundle
-        # macos-latest is ARM64; build both Apple targets and lipo them so
-        # the artifact also runs on Intel Macs.
+        # Build both Apple targets and lipo them so the artifact runs on
+        # Intel and Apple Silicon Macs.
         run: bash packaging/macos/build-app.sh x86_64-apple-darwin aarch64-apple-darwin
       - name: Verify both architectures
         run: |
@@ -53,7 +74,7 @@ jobs:
           done
       - name: Archive macOS app
         run: tar -czf buriburichess-macos.tar.gz -C target buriburichess.app
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: buriburichess-macos
           path: buriburichess-macos.tar.gz

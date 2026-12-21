@@ -170,16 +170,22 @@ async fn main() {
                 }
             }
             Screen::Game => {
-                let layout =
-                    BoardLayout::new_oriented(screen_width(), screen_height(), board_flipped);
-                let input_paused = animations.board_turning(now);
-
                 if is_key_pressed(KeyCode::Tab) {
                     mode = mode.next();
                     editor = EditorState::from_game(game.board().clone(), game.turn());
+                    animations.clear();
+                    board_flipped = mode == Mode::Play && game.turn() == PieceColor::Black;
                     pending_commands.clear();
                     input.clear();
                 }
+
+                let (width, height) = (screen_width(), screen_height());
+                let layout = match mode {
+                    Mode::Play => BoardLayout::new_oriented(width, height, board_flipped),
+                    Mode::Analysis => BoardLayout::new_analysis(width, height, board_flipped),
+                    Mode::Editor => BoardLayout::new_editor(width, height, board_flipped),
+                };
+                let input_paused = animations.board_turning(now);
 
                 match mode {
                     Mode::Editor => {
@@ -215,12 +221,14 @@ async fn main() {
                     Mode::Play | Mode::Analysis => {
                         pending_commands.extend(commands);
                         if !input_paused {
-                            if mode == Mode::Analysis {
+                            let arrows_navigate = mode == Mode::Analysis && !input.is_promoting();
+                            if arrows_navigate {
                                 let mut navigated = false;
-                                if is_key_pressed(KeyCode::Comma) {
+                                if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::Comma) {
                                     navigated = game.go_back() || navigated;
                                 }
-                                if is_key_pressed(KeyCode::Period) {
+                                if is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::Period)
+                                {
                                     navigated = game.go_forward() || navigated;
                                 }
                                 if is_key_pressed(KeyCode::Home) {
@@ -259,7 +267,7 @@ async fn main() {
                                     Command::CancelPromotion => input.cancel_promotion(),
                                 }
                             }
-                            input.update(&mut game, &layout, &mut animations, now);
+                            input.update(&mut game, &layout, &mut animations, now, arrows_navigate);
                         }
                         animations.update(now);
 
@@ -282,11 +290,13 @@ async fn main() {
                         } else {
                             board_flipped
                         };
-                        let draw_layout = BoardLayout::new_oriented(
-                            screen_width(),
-                            screen_height(),
-                            draw_flipped,
-                        )
+                        let draw_layout = match mode {
+                            Mode::Play => BoardLayout::new_oriented(width, height, draw_flipped),
+                            Mode::Analysis => {
+                                BoardLayout::new_analysis(width, height, draw_flipped)
+                            }
+                            Mode::Editor => BoardLayout::new_editor(width, height, draw_flipped),
+                        }
                         .shifted(animations.shake_offset(now));
 
                         if turning {
@@ -318,6 +328,9 @@ async fn main() {
                         }
                         ui::menu::draw(&game, &animations, now);
                         draw_mode_bar(mode, &game, now);
+                        if mode == Mode::Analysis {
+                            ui::analysis::draw(&game, &draw_layout);
+                        }
                         animating = animations.busy(now);
                     }
                 }
@@ -358,7 +371,7 @@ fn draw_mode_bar(mode: Mode, game: &Game, _now: f64) {
         theme::MUTED,
     );
     if mode == Mode::Analysis {
-        let hint = "Analysis: ,/. back/forward, Home/End jump";
+        let hint = "Analysis: Left/Right (or ,/.) step, Home/End jump";
         draw_text(
             hint,
             24.0 * scale,

@@ -2,6 +2,7 @@
 //! never implements chess rules.
 
 pub mod a11y;
+pub mod analysis;
 pub mod board;
 pub mod editor;
 pub mod input;

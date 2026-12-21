@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use shakmaty::{
     Board, CastlingMode, Chess, Color, FromSetup, Move, Piece, Position, Role, Setup, Square,
+    san::San,
 };
 
 /// Why a requested move could not be played.
@@ -27,6 +28,8 @@ pub enum MoveError {
 struct Snapshot {
     position: Chess,
     last_move: Option<Move>,
+    /// Standard algebraic notation of the move that reached this snapshot.
+    san: Option<San>,
     occurrences: HashMap<Chess, u8>,
 }
 
@@ -37,6 +40,7 @@ impl Snapshot {
         Self {
             position,
             last_move: None,
+            san: None,
             occurrences,
         }
     }
@@ -162,6 +166,11 @@ impl Game {
         self.history.len()
     }
 
+    /// Standard algebraic notation of the move that reached `ply`.
+    pub fn san(&self, ply: usize) -> Option<San> {
+        self.history.get(ply)?.san
+    }
+
     pub fn can_go_back(&self) -> bool {
         self.cursor > 0
     }
@@ -231,6 +240,7 @@ impl Game {
         let mut next = self.current().clone();
         // `chosen` came from this position's legal moves, so the unchecked
         // play cannot violate chess rules. This avoids consuming the position.
+        next.san = Some(San::from_move(&self.current().position, chosen));
         next.position.play_unchecked(chosen);
         *next.occurrences.entry(next.position.clone()).or_insert(0) += 1;
         next.last_move = Some(chosen);
@@ -458,6 +468,37 @@ mod tests {
         assert!(game.is_game_over());
         assert!(game.is_checkmate());
         assert!(!game.is_seventy_five_move_draw());
+    }
+
+    #[test]
+    fn navigation_branches_history_and_tracks_notation() {
+        use shakmaty::Square;
+
+        fn san(game: &Game, ply: usize) -> Option<String> {
+            game.san(ply).map(|s| s.to_string())
+        }
+
+        let mut game = Game::new();
+        game.try_play(Square::E2, Square::E4).expect("e4");
+        game.try_play(Square::E7, Square::E5).expect("e5");
+        game.try_play(Square::G1, Square::F3).expect("Nf3");
+
+        assert_eq!(game.ply(), 3);
+        assert_eq!(game.ply_count(), 4);
+        assert_eq!(san(&game, 1).as_deref(), Some("e4"));
+        assert_eq!(san(&game, 2).as_deref(), Some("e5"));
+        assert_eq!(san(&game, 3).as_deref(), Some("Nf3"));
+
+        assert!(game.go_back());
+        assert!(game.go_back());
+        assert_eq!(game.ply(), 1);
+        assert_eq!(game.turn(), Color::Black);
+
+        game.try_play(Square::D7, Square::D5).expect("d5");
+        assert_eq!(game.ply(), 2);
+        assert_eq!(game.ply_count(), 3);
+        assert_eq!(san(&game, 2).as_deref(), Some("d5"));
+        assert_eq!(game.san(3), None);
     }
 
     #[test]

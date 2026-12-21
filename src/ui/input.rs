@@ -59,13 +59,22 @@ impl InputState {
         }
     }
 
+    /// True while the promotion picker is waiting for a choice.
+    pub fn is_promoting(&self) -> bool {
+        self.pending_promotion.is_some()
+    }
+
     /// Reads input for this frame, applies moves and queues their animations.
+    ///
+    /// When `arrows_navigate` is true, Left/Right are reserved for history
+    /// navigation and do not move the keyboard focus.
     pub fn update(
         &mut self,
         game: &mut Game,
         layout: &BoardLayout,
         animations: &mut Animations,
         now: f64,
+        arrows_navigate: bool,
     ) {
         if is_key_pressed(KeyCode::R) {
             self.restart(game, animations);
@@ -113,10 +122,10 @@ impl InputState {
             return;
         }
 
-        if is_key_pressed(KeyCode::Left) {
+        if !arrows_navigate && is_key_pressed(KeyCode::Left) {
             self.move_focus(-1, 0);
         }
-        if is_key_pressed(KeyCode::Right) {
+        if !arrows_navigate && is_key_pressed(KeyCode::Right) {
             self.move_focus(1, 0);
         }
         if is_key_pressed(KeyCode::Up) {

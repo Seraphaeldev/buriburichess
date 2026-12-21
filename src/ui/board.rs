@@ -19,6 +19,8 @@ use crate::ui::theme;
 const BOARD_MARGIN: f32 = 40.0;
 const BOARD_TOP_SPACE: f32 = 56.0;
 const BOARD_BOTTOM_SPACE: f32 = 56.0;
+const EDITOR_BOTTOM_SPACE: f32 = 150.0;
+const ANALYSIS_SIDEBAR_WIDTH: f32 = 220.0;
 const FILE_LABELS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 const RANK_LABELS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
 const REJECT_DURATION: f64 = 0.4;
@@ -45,6 +47,11 @@ pub struct ViewState {
     pub rejected: Option<(Square, f64)>,
 }
 
+/// Width reserved for the analysis move list on the right of the board.
+pub fn analysis_sidebar_width() -> f32 {
+    (ANALYSIS_SIDEBAR_WIDTH * theme::text_scale()).min(260.0)
+}
+
 /// Maps screen coordinates to board squares and back.
 #[derive(Clone, Copy)]
 pub struct BoardLayout {
@@ -56,12 +63,50 @@ pub struct BoardLayout {
 impl BoardLayout {
     /// Computes a centered board with an explicit orientation.
     pub fn new_oriented(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
-        let available_width = (screen_width - 2.0 * BOARD_MARGIN).max(8.0);
-        let available_height = (screen_height - BOARD_TOP_SPACE - BOARD_BOTTOM_SPACE).max(8.0);
+        Self::new_with_space(
+            screen_width,
+            screen_height,
+            flipped,
+            0.0,
+            BOARD_BOTTOM_SPACE,
+        )
+    }
+
+    /// Computes a board with room for the analysis move list on the right.
+    pub fn new_analysis(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
+        Self::new_with_space(
+            screen_width,
+            screen_height,
+            flipped,
+            analysis_sidebar_width(),
+            BOARD_BOTTOM_SPACE,
+        )
+    }
+
+    /// Computes a board with room for the editor palette below it.
+    pub fn new_editor(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
+        Self::new_with_space(
+            screen_width,
+            screen_height,
+            flipped,
+            0.0,
+            EDITOR_BOTTOM_SPACE * theme::text_scale(),
+        )
+    }
+
+    fn new_with_space(
+        screen_width: f32,
+        screen_height: f32,
+        flipped: bool,
+        sidebar_width: f32,
+        bottom_space: f32,
+    ) -> Self {
+        let available_width = (screen_width - 2.0 * BOARD_MARGIN - sidebar_width).max(8.0);
+        let available_height = (screen_height - BOARD_TOP_SPACE - bottom_space).max(8.0);
         let square = available_width.min(available_height) / 8.0;
         let board_size = square * 8.0;
         let origin = Vec2::new(
-            (screen_width - board_size) * 0.5,
+            BOARD_MARGIN + (available_width - board_size) * 0.5,
             BOARD_TOP_SPACE + (available_height - board_size) * 0.5,
         );
         Self {
