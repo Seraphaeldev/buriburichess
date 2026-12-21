@@ -18,7 +18,7 @@ use shakmaty::Color as PieceColor;
 use crate::anim::{Animations, SCREEN_FADE, SplashTween, ease_in_out_sine};
 use crate::game::Game;
 use crate::ui::a11y::{Command, ScreenReader, Snapshot, square_at};
-use crate::ui::board::{BoardLayout, PROMOTION_ROLES};
+use crate::ui::board::{BoardLayout, BoardTurnRenderer, PROMOTION_ROLES};
 use crate::ui::input::InputState;
 use crate::ui::pieces::PieceSprites;
 use crate::ui::splash::{SplashAssets, any_input, draw_splash, draw_title};
@@ -97,6 +97,7 @@ async fn main() {
     let mut screen = Screen::Splash(SplashTween::new(get_time()));
     let mut reader = ScreenReader::new();
     let mut board_flipped = false;
+    let mut turn_renderer = BoardTurnRenderer::new();
     let mut pending_commands: Vec<Command> = Vec::new();
 
     loop {
@@ -142,9 +143,9 @@ async fn main() {
             Screen::Game => {
                 let layout =
                     BoardLayout::new_oriented(screen_width(), screen_height(), board_flipped);
-                let turning = animations.board_turning(now);
+                let input_paused = animations.board_turning(now);
                 pending_commands.extend(commands);
-                if !turning {
+                if !input_paused {
                     for command in pending_commands.drain(..) {
                         match command {
                             Command::Dismiss => {}
@@ -183,22 +184,43 @@ async fn main() {
 
                 let dragged = input.dragged_piece();
                 let view = input.view();
+                let turning = animations.board_turning(now);
                 let flip = animations.board_flip(board_flipped, now);
-                let draw_layout = layout.shifted(animations.shake_offset(now)).with_flip(flip);
+                let draw_flipped = if turning {
+                    !board_flipped
+                } else {
+                    board_flipped
+                };
+                let draw_layout =
+                    BoardLayout::new_oriented(screen_width(), screen_height(), draw_flipped)
+                        .shifted(animations.shake_offset(now));
 
-                clear_background(theme::BACKGROUND);
-                draw_layout.draw(
-                    &game,
-                    &sprites,
-                    view,
-                    dragged.map(|(from, _)| from),
-                    &animations,
-                    now,
-                );
-                if let Some((from, pointer)) = dragged
-                    && let Some(piece) = game.piece_at(from)
-                {
-                    draw_layout.draw_piece_at(&sprites, pointer, piece);
+                if turning {
+                    turn_renderer.draw(
+                        &draw_layout,
+                        &game,
+                        &sprites,
+                        view,
+                        dragged.map(|(from, _)| from),
+                        &animations,
+                        now,
+                        flip * std::f32::consts::PI,
+                    );
+                } else {
+                    clear_background(theme::BACKGROUND);
+                    draw_layout.draw(
+                        &game,
+                        &sprites,
+                        view,
+                        dragged.map(|(from, _)| from),
+                        &animations,
+                        now,
+                    );
+                    if let Some((from, pointer)) = dragged
+                        && let Some(piece) = game.piece_at(from)
+                    {
+                        draw_layout.draw_piece_at(&sprites, pointer, piece);
+                    }
                 }
                 ui::menu::draw(&game, &animations, now);
 
