@@ -456,24 +456,7 @@ impl BoardLayout {
         alpha: f32,
         scale: f32,
     ) {
-        let size = self.square * 0.84 * scale;
-        let shadow = Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: alpha * 0.18,
-        };
-        let shadow_offset = (self.square * 0.03).clamp(1.0, 3.0);
-        draw_texture_ex(
-            sprites.get(piece),
-            center.x - size * 0.5 + shadow_offset,
-            center.y - size * 0.5 + shadow_offset,
-            shadow,
-            DrawTextureParams {
-                dest_size: Some(Vec2::splat(size)),
-                ..Default::default()
-            },
-        );
+        let size = self.square * scale;
         let tint = Color { a: alpha, ..WHITE };
         draw_texture_ex(
             sprites.get(piece),
