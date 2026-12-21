@@ -1,7 +1,7 @@
 //! Per-piece sprite assets, baked into the binary and decoded once at startup.
 
 use macroquad::Error;
-use macroquad::texture::{Image, Texture2D};
+use macroquad::texture::{FilterMode, Image, Texture2D};
 use shakmaty::{Color as PieceColor, Piece, Role};
 
 macro_rules! sprite {
@@ -68,7 +68,9 @@ fn load_set(files: [&[u8]; 6]) -> Result<[Texture2D; 6], Error> {
 
 fn load_one(bytes: &[u8]) -> Result<Texture2D, Error> {
     let image = Image::from_file_with_format(bytes, None)?;
-    Ok(Texture2D::from_image(&image))
+    let texture = Texture2D::from_image(&image);
+    texture.set_filter(FilterMode::Linear);
+    Ok(texture)
 }
 
 fn role_index(role: Role) -> usize {
