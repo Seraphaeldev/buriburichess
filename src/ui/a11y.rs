@@ -10,9 +10,11 @@
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_os = "linux")]
+use accesskit::DeactivationHandler;
 use accesskit::{
-    Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Node, NodeId,
-    Role, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo,
+    TreeUpdate,
 };
 use macroquad::miniquad::window::schedule_update;
 use shakmaty::{Color, File, Rank, Role as PieceRole, Square};
@@ -353,8 +355,10 @@ fn action_to_command(node: u64) -> Option<Command> {
 }
 
 /// Linux adapters ask to drop cached state when no client is reading.
+#[cfg(target_os = "linux")]
 struct Deactivate;
 
+#[cfg(target_os = "linux")]
 impl DeactivationHandler for Deactivate {
     fn deactivate_accessibility(&mut self) {}
 }
