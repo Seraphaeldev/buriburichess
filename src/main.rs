@@ -108,6 +108,9 @@ async fn main() {
     let mut board_flipped = false;
     let mut turn_renderer = BoardTurnRenderer::new();
     let mut pending_commands: Vec<Command> = Vec::new();
+    // Bumped whenever the mode or puzzle identity changes, so delayed
+    // assistive commands from the previous tree are discarded.
+    let mut epoch: u64 = 1;
     let mut mode = Mode::Play;
     let mut editor = EditorState::new();
     let mut puzzle = PuzzleRunner::new(0);
@@ -184,6 +187,7 @@ async fn main() {
                         now,
                     );
                     mode = target;
+                    epoch = epoch.wrapping_add(1);
                     menu_open = false;
                     layout = match mode {
                         Mode::Editor => BoardLayout::new_editor(width, height, board_flipped),
@@ -208,6 +212,7 @@ async fn main() {
                     } else {
                         input.restart(&mut game, &mut animations);
                     }
+                    epoch = epoch.wrapping_add(1);
                     pending_commands.clear();
                 }
 
@@ -250,7 +255,6 @@ async fn main() {
                 );
                 let panel_action =
                     panel::handle_click(&game, &layout, mode, puzzle_view, menu_open);
-                let mut mode_changed = false;
                 let mut started_puzzle = false;
 
                 if let Some(action) = panel_action {
@@ -299,7 +303,7 @@ async fn main() {
                                 now,
                             );
                             mode = choice;
-                            mode_changed = true;
+                            epoch = epoch.wrapping_add(1);
                             menu_open = false;
                             pending_commands.clear();
                         }
@@ -324,8 +328,10 @@ async fn main() {
                         PanelAction::NextPuzzle => {
                             if mode == Mode::Puzzle {
                                 puzzle = puzzle.next();
+                                epoch = epoch.wrapping_add(1);
                                 pending_reply_at = None;
                                 takeback_at = None;
+                                pending_commands.clear();
                                 if start_puzzle(
                                     &mut puzzle,
                                     &mut game,
@@ -345,13 +351,17 @@ async fn main() {
 
                 // Dispatch accessibility commands in every mode, stopping the
                 // batch when a mode change invalidates commands from the old tree.
+                let before_mode = mode;
                 let queued = std::mem::take(&mut pending_commands);
                 for command in queued {
+                    // A command that changes mode, puzzle or game identity ends
+                    // the batch so later commands cannot act on the new state.
                     if dispatch_command(
                         command,
                         now,
                         width,
                         height,
+                        &mut epoch,
                         &mut mode,
                         &mut game,
                         &mut board_flipped,
@@ -366,10 +376,10 @@ async fn main() {
                         &mut layout,
                         &mut started_puzzle,
                     ) {
-                        mode_changed = true;
                         break;
                     }
                 }
+                let mode_changed = mode != before_mode;
 
                 if mode_changed {
                     layout = match mode {
@@ -403,6 +413,7 @@ async fn main() {
                                 Ok(next) => {
                                     game = next;
                                     mode = Mode::Play;
+                                    epoch = epoch.wrapping_add(1);
                                     animations.clear();
                                     input.clear();
                                     board_flipped = false;
@@ -414,7 +425,11 @@ async fn main() {
                                 Err(error) => editor.message = Some(error),
                             }
                         }
-                        editor.handle_click(&layout);
+                        // A press handled by the mode menu (including the one
+                        // that switched into Editor) must not edit the board.
+                        if panel_action.is_none() && !mode_changed {
+                            editor.handle_click(&layout);
+                        }
                         clear_background(theme::BACKGROUND);
                         layout.draw_editor(editor.board(), &sprites);
                         draw_mode_bar(mode, &game, now);
@@ -576,6 +591,7 @@ async fn main() {
                 Snapshot::first_run(false)
             }
             Screen::Game => Snapshot {
+                epoch,
                 puzzle_status: puzzle_status_code(mode, puzzle.status()),
                 puzzle_message: puzzle_panel_view(&puzzle, now).message,
                 puzzle_title: if mode == Mode::Puzzle {
@@ -686,6 +702,7 @@ fn dispatch_command(
     now: f64,
     width: f32,
     height: f32,
+    epoch: &mut u64,
     mode: &mut Mode,
     game: &mut Game,
     board_flipped: &mut bool,
@@ -733,6 +750,8 @@ fn dispatch_command(
             } else if *mode != Mode::Editor {
                 input.restart(game, animations);
             }
+            *epoch = epoch.wrapping_add(1);
+            return true;
         }
         Command::Square(index) if *mode != Mode::Editor && !paused => {
             let wrong = if *mode == Mode::Puzzle {
@@ -830,6 +849,7 @@ fn dispatch_command(
                 now,
             );
             *mode = choice;
+            *epoch = epoch.wrapping_add(1);
             *menu_open = false;
             return true;
         }
@@ -849,6 +869,7 @@ fn dispatch_command(
         }
         Command::PuzzleNext if *mode == Mode::Puzzle => {
             *puzzle = puzzle.next();
+            *epoch = epoch.wrapping_add(1);
             *pending_reply_at = None;
             *takeback_at = None;
             *started_puzzle = start_puzzle(puzzle, game, animations, input, now);
@@ -857,6 +878,7 @@ fn dispatch_command(
                 *layout = BoardLayout::new_with_panel(width, height, *board_flipped);
                 animate_last_move(game, layout, animations, now);
             }
+            return true;
         }
         Command::PuzzleHint | Command::PuzzleSolution | Command::PuzzleNext => {}
     }

@@ -94,6 +94,9 @@ pub enum Command {
 /// Arrays keep snapshot comparison allocation-free in the frame loop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
+    /// Context generation; bumped on mode or puzzle changes so commands issued
+    /// against an earlier accessibility tree cannot act on the new one.
+    pub epoch: u64,
     pub screen: u8,
     /// 0 = none, 1 = white, 2 = black.
     pub turn: u8,
@@ -125,6 +128,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
+            epoch: 1,
             screen: 0,
             turn: 0,
             pieces: [(0, 0); 64],
@@ -225,6 +229,7 @@ impl ScreenReader {
             self.last = Some(snapshot.clone());
             if let Ok(mut shared) = self.shared.lock() {
                 shared.snapshot = snapshot.clone();
+                shared.epoch = snapshot.epoch;
             }
         }
 
@@ -263,13 +268,24 @@ impl ScreenReader {
         }
     }
 
-    /// Returns actions queued by assistive technology since the last frame.
+    /// Returns actions queued by assistive technology since the last frame,
+    /// dropping any issued against a superseded snapshot.
     pub fn take_commands(&mut self) -> Vec<Command> {
+        let epoch = self.last.as_ref().map_or(1, |snapshot| snapshot.epoch);
         match self.shared.lock() {
-            Ok(mut shared) => std::mem::take(&mut shared.commands),
+            Ok(mut shared) => filter_commands(std::mem::take(&mut shared.commands), epoch),
             Err(_) => Vec::new(),
         }
     }
+}
+
+/// Drops actions issued against a superseded accessibility tree.
+fn filter_commands(commands: Vec<(u64, Command)>, epoch: u64) -> Vec<Command> {
+    commands
+        .into_iter()
+        .filter(|(queued_epoch, _)| *queued_epoch == epoch)
+        .map(|(_, command)| command)
+        .collect()
 }
 
 impl Default for ScreenReader {
@@ -278,10 +294,20 @@ impl Default for ScreenReader {
     }
 }
 
-#[derive(Default)]
 struct Shared {
     snapshot: Snapshot,
-    commands: Vec<Command>,
+    epoch: u64,
+    commands: Vec<(u64, Command)>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            snapshot: Snapshot::default(),
+            epoch: 1,
+            commands: Vec::new(),
+        }
+    }
 }
 
 enum PlatformAdapter {
@@ -386,7 +412,8 @@ impl ActionHandler for Actions {
         }
         if let Some(command) = action_to_command(request.target_node.0) {
             if let Ok(mut shared) = self.shared.lock() {
-                shared.commands.push(command);
+                let epoch = shared.epoch;
+                shared.commands.push((epoch, command));
             }
             // The main loop blocks when idle, so wake it for this action.
             // miniquad's schedule_update sends over a thread-safe channel.
@@ -797,6 +824,16 @@ mod tests {
         }
         assert_eq!(square_index(Square::E1), 4);
         assert_eq!(square_index(Square::E8), 60);
+    }
+
+    #[test]
+    fn commands_from_a_superseded_snapshot_are_dropped() {
+        let queued = vec![
+            (1, Command::Restart),
+            (1, Command::PuzzleSolution),
+            (2, Command::NavFirst),
+        ];
+        assert_eq!(filter_commands(queued, 2), vec![Command::NavFirst]);
     }
 
     #[test]

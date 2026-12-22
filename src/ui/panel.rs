@@ -700,10 +700,10 @@ fn draw_menu(panel: Rect, mode: Mode, scale: f32) {
 }
 
 /// Bottom-right mode menu button used in Editor, where the board is full width.
-fn editor_menu_button_rect(scale: f32) -> Rect {
+fn editor_menu_button_rect(scale: f32, screen_width: f32, screen_height: f32) -> Rect {
     Rect::new(
-        screen_width() - 72.0 * scale,
-        screen_height() - 42.0 * scale,
+        screen_width - 72.0 * scale,
+        screen_height - 42.0 * scale,
         56.0 * scale,
         28.0 * scale,
     )
@@ -735,7 +735,7 @@ fn editor_menu_button_rects(menu: Rect, scale: f32) -> [Rect; 4] {
 /// Draws the Editor's Menu button and, when open, its mode selection overlay.
 pub fn draw_editor_controls(mode: Mode, menu_open: bool) {
     let scale = scale();
-    let button = editor_menu_button_rect(scale);
+    let button = editor_menu_button_rect(scale, screen_width(), screen_height());
     draw_rectangle(button.x, button.y, button.w, button.h, theme::PANEL_ALT);
     draw_rectangle_lines(button.x, button.y, button.w, button.h, 1.0, theme::BORDER);
     let label = "Menu";
@@ -754,6 +754,30 @@ pub fn draw_editor_controls(mode: Mode, menu_open: bool) {
     }
 }
 
+/// Resolves clicks on the Editor's Menu button and its mode overlay.
+fn editor_menu_action(
+    point: Vec2,
+    menu_open: bool,
+    scale: f32,
+    screen_width: f32,
+    screen_height: f32,
+) -> Option<PanelAction> {
+    let button = editor_menu_button_rect(scale, screen_width, screen_height);
+    if button.contains(point) {
+        return Some(PanelAction::Menu);
+    }
+    if !menu_open {
+        return None;
+    }
+    let menu = editor_menu_rect(scale, button);
+    editor_menu_button_rects(menu, scale)
+        .into_iter()
+        .zip(ALL_MODES)
+        .find(|(rect, _)| rect.contains(point))
+        .map(|(_, choice)| PanelAction::SelectMode(choice))
+        .or_else(|| (!menu.contains(point)).then_some(PanelAction::Menu))
+}
+
 /// Reads a left click on the panel and returns the action it represents.
 pub fn handle_click(
     game: &Game,
@@ -770,19 +794,7 @@ pub fn handle_click(
     let scale = scale();
 
     if mode == Mode::Editor {
-        let button = editor_menu_button_rect(scale);
-        if menu_open {
-            let menu = editor_menu_rect(scale, button);
-            return editor_menu_button_rects(menu, scale)
-                .into_iter()
-                .zip(ALL_MODES)
-                .find(|(rect, _)| rect.contains(point))
-                .map(|(_, choice)| PanelAction::SelectMode(choice))
-                .or_else(|| {
-                    (!menu.contains(point) && !button.contains(point)).then_some(PanelAction::Menu)
-                });
-        }
-        return button.contains(point).then_some(PanelAction::Menu);
+        return editor_menu_action(point, menu_open, scale, screen_width(), screen_height());
     }
 
     if menu_open {
@@ -906,6 +918,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn editor_menu_button_toggles_in_both_states() {
+        let scale = 0.9;
+        let (width, height) = (900.0, 760.0);
+        let button = editor_menu_button_rect(scale, width, height);
+        let center = Vec2::new(button.x + button.w * 0.5, button.y + button.h * 0.5);
+        assert_eq!(
+            editor_menu_action(center, false, scale, width, height),
+            Some(PanelAction::Menu)
+        );
+        assert_eq!(
+            editor_menu_action(center, true, scale, width, height),
+            Some(PanelAction::Menu)
+        );
+        let outside = Vec2::new(10.0, 10.0);
+        assert_eq!(
+            editor_menu_action(outside, false, scale, width, height),
+            None
+        );
+        assert_eq!(
+            editor_menu_action(outside, true, scale, width, height),
+            Some(PanelAction::Menu)
+        );
+        let menu = editor_menu_rect(scale, button);
+        let row = editor_menu_button_rects(menu, scale)[0];
+        let row_center = Vec2::new(row.x + row.w * 0.5, row.y + row.h * 0.5);
+        assert_eq!(
+            editor_menu_action(row_center, true, scale, width, height),
+            Some(PanelAction::SelectMode(Mode::Play))
+        );
     }
 
     #[test]
