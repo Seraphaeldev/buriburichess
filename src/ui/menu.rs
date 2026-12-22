@@ -1,12 +1,12 @@
 //! Minimal in-window status display, including the checkmate banner.
 
 use macroquad::color::Color;
-use macroquad::text::{draw_text, measure_text};
 use macroquad::window::{screen_height, screen_width};
 use shakmaty::Color as PieceColor;
 
 use crate::anim::Animations;
 use crate::game::Game;
+use crate::ui::text;
 use crate::ui::theme;
 
 const TITLE_SIZE: f32 = 22.0;
@@ -29,7 +29,7 @@ pub fn draw(game: &Game, animations: &Animations, now: f64) {
         }
     };
 
-    draw_text(status, 24.0 * scale, 26.0 * scale, title_size, theme::TEXT);
+    text::draw(status, 24.0 * scale, 26.0 * scale, title_size, theme::TEXT);
     // The banner fades in with the shake and stays visible after it ends.
     if game.is_checkmate() {
         let alpha = animations.banner_alpha(now).unwrap_or(1.0);
@@ -39,8 +39,8 @@ pub fn draw(game: &Game, animations: &Animations, now: f64) {
             ..theme::BANNER
         };
         let banner = "BURI BURI!";
-        let banner_width = measure_text(banner, None, size as u16, 1.0).width;
-        draw_text(
+        let banner_width = text::measure(banner, size);
+        text::draw(
             banner,
             (width - banner_width) * 0.5,
             height * 0.5,

@@ -6,7 +6,6 @@ use macroquad::color::{Color, WHITE};
 use macroquad::math::{Rect, Vec2};
 use macroquad::miniquad::window::screen_size;
 use macroquad::shapes::{draw_circle, draw_rectangle, draw_rectangle_lines};
-use macroquad::text::{draw_text, measure_text};
 use macroquad::texture::{DrawTextureParams, RenderTarget, draw_texture_ex, render_target};
 use macroquad::window::clear_background;
 use shakmaty::{Color as PieceColor, File, Piece, Rank, Role, Square};
@@ -14,13 +13,15 @@ use shakmaty::{Color as PieceColor, File, Piece, Rank, Role, Square};
 use crate::anim::Animations;
 use crate::game::Game;
 use crate::ui::pieces::PieceSprites;
+use crate::ui::text;
 use crate::ui::theme;
 
-const BOARD_MARGIN: f32 = 40.0;
+const BOARD_MARGIN: f32 = 28.0;
 const BOARD_TOP_SPACE: f32 = 56.0;
 const BOARD_BOTTOM_SPACE: f32 = 56.0;
 const EDITOR_BOTTOM_SPACE: f32 = 150.0;
-const ANALYSIS_SIDEBAR_WIDTH: f32 = 220.0;
+const PANEL_WIDTH: f32 = 300.0;
+const PANEL_GAP: f32 = 16.0;
 const FILE_LABELS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 const RANK_LABELS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
 const REJECT_DURATION: f64 = 0.4;
@@ -45,11 +46,18 @@ pub struct ViewState {
     pub promotion: Option<(Square, PieceColor)>,
     /// Illegal destination and the time it was rejected.
     pub rejected: Option<(Square, f64)>,
+    /// Source square highlighted by a puzzle hint.
+    pub hint: Option<Square>,
 }
 
-/// Width reserved for the analysis move list on the right of the board.
-pub fn analysis_sidebar_width() -> f32 {
-    (ANALYSIS_SIDEBAR_WIDTH * theme::text_scale()).min(260.0)
+/// Width of the right-hand panel beside the board.
+pub fn panel_width() -> f32 {
+    (PANEL_WIDTH * theme::text_scale()).min(340.0)
+}
+
+/// Gap between the board and the right-hand panel.
+pub fn panel_gap() -> f32 {
+    PANEL_GAP * theme::text_scale()
 }
 
 /// Maps screen coordinates to board squares and back.
@@ -73,14 +81,35 @@ impl BoardLayout {
         )
     }
 
-    /// Computes a board with room for the always-visible move list on the right.
-    pub fn new_with_sidebar(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
-        Self::new_with_space(
-            screen_width,
-            screen_height,
+    /// Computes a board with the wider right panel beside it, centering the
+    /// board and panel together as one block.
+    pub fn new_with_panel(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
+        let scale = theme::text_scale();
+        let panel = panel_width();
+        let gap = panel_gap();
+        let available_width = (screen_width - 2.0 * BOARD_MARGIN * scale - panel - gap).max(8.0);
+        let available_height =
+            (screen_height - BOARD_TOP_SPACE * scale - BOARD_BOTTOM_SPACE * scale).max(8.0);
+        let square = available_width.min(available_height) / 8.0;
+        let board_size = square * 8.0;
+        let group_width = board_size + gap + panel;
+        Self {
+            origin: Vec2::new(
+                (screen_width - group_width) * 0.5,
+                BOARD_TOP_SPACE * scale + (available_height - board_size) * 0.5,
+            ),
+            square,
             flipped,
-            analysis_sidebar_width(),
-            BOARD_BOTTOM_SPACE,
+        }
+    }
+
+    /// Rectangle occupied by the right-hand panel.
+    pub fn panel_rect(&self) -> Rect {
+        Rect::new(
+            self.origin.x + self.square * 8.0 + panel_gap(),
+            self.origin.y,
+            panel_width(),
+            self.square * 8.0,
         )
     }
 
@@ -261,7 +290,7 @@ impl BoardLayout {
         {
             self.draw_highlight(square, theme::HOVER);
         }
-        if let Some(square) = view.focus {
+        if let Some(square) = view.focus.or(view.hint) {
             let center = self.center(square);
             draw_rectangle_lines(
                 center.x - self.square * 0.5,
@@ -441,10 +470,10 @@ impl BoardLayout {
             let left_file: u32 = if flipped { 7 } else { 0 };
 
             let file_label = FILE_LABELS[file as usize];
-            let file_width = measure_text(file_label, None, font_size as u16, 1.0).width;
+            let file_width = text::measure(file_label, font_size);
             let file_square_is_light = (file + bottom_rank).is_multiple_of(2);
             let file_color = Self::coord_color(file_square_is_light, alpha);
-            draw_text(
+            text::draw(
                 file_label,
                 self.origin.x + (index as f32 + 1.0) * self.square - file_width - pad,
                 self.origin.y + 8.0 * self.square - pad,
@@ -455,7 +484,7 @@ impl BoardLayout {
             let rank_label = RANK_LABELS[rank as usize];
             let rank_square_is_light = (left_file + rank).is_multiple_of(2);
             let rank_color = Self::coord_color(rank_square_is_light, alpha);
-            draw_text(
+            text::draw(
                 rank_label,
                 self.origin.x + pad,
                 self.origin.y + index as f32 * self.square + font_size + pad * 0.5,
@@ -528,8 +557,8 @@ impl BoardLayout {
             self.draw_sprite(sprites, center, Piece { color, role: *role }, 1.0, 0.7);
             let key = (index + 1).to_string();
             let key_size = (11.0 * scale).max(9.0);
-            let key_width = measure_text(&key, None, key_size as u16, 1.0).width;
-            draw_text(
+            let key_width = text::measure(&key, key_size);
+            text::draw(
                 &key,
                 rect.x + rect.w - key_width - 2.0,
                 rect.y + rect.h - 2.0,

@@ -29,15 +29,31 @@ const PROMOTION_GROUP: u64 = 15;
 const PROMOTION_CANCEL: u64 = 16;
 const SQUARE_BASE: u64 = 100;
 const PROMOTION_BASE: u64 = 200;
+const NAV_GROUP: u64 = 290;
+const PUZZLE_GROUP: u64 = 295;
+const MENU_GROUP: u64 = 296;
+const NAV_BASE: u64 = 300;
+const PUZZLE_BASE: u64 = 310;
+const MENU_BASE: u64 = 320;
 
 const SCREEN_SPLASH: u8 = 0;
 const SCREEN_TITLE: u8 = 1;
 const SCREEN_GAME: u8 = 2;
 
+pub const MODE_PLAY: u8 = 0;
+pub const MODE_ANALYSIS: u8 = 1;
+pub const MODE_EDITOR: u8 = 2;
+pub const MODE_PUZZLE: u8 = 3;
+
+pub const PUZZLE_NONE: u8 = 0;
+pub const PUZZLE_YOUR_TURN: u8 = 1;
+pub const PUZZLE_AWAITING_REPLY: u8 = 2;
+pub const PUZZLE_WRONG_MOVE: u8 = 3;
+pub const PUZZLE_SOLVED: u8 = 4;
+pub const PUZZLE_SOLUTION: u8 = 5;
+
 const PIECE_NAMES: [&str; 7] = ["", "pawn", "knight", "bishop", "rook", "queen", "king"];
 const PROMOTION_NAMES: [&str; 4] = ["Queen", "Rook", "Bishop", "Knight"];
-const HINT_TEXT: &str =
-    "Click a piece then a square, or drag it. R = restart. Arrows + Enter also work.";
 
 /// A command issued by assistive technology. Main applies it to the same
 /// input state the keyboard drives.
@@ -51,8 +67,26 @@ pub enum Command {
     Promote(u8),
     /// Dismiss the promotion picker without playing a move.
     CancelPromotion,
-    /// Start a fresh game.
+    /// Start a fresh game or restart the current puzzle.
     Restart,
+    /// Jump to the start of the move list.
+    NavFirst,
+    /// Step one ply back.
+    NavPrev,
+    /// Step one ply forward.
+    NavNext,
+    /// Jump to the end of the move list.
+    NavLast,
+    /// Toggle the mode menu.
+    Menu,
+    /// Select a mode by [`MODE_*`] code.
+    SelectMode(u8),
+    /// Highlight the puzzle's expected piece.
+    PuzzleHint,
+    /// Play the rest of the puzzle solution.
+    PuzzleSolution,
+    /// Load the next built-in puzzle.
+    PuzzleNext,
 }
 
 /// Everything the accessibility tree needs, as plain comparable data.
@@ -73,6 +107,19 @@ pub struct Snapshot {
     pub check: bool,
     pub checkmate: bool,
     pub over: bool,
+    pub mode: u8,
+    pub ply: u16,
+    pub ply_count: u16,
+    /// One of `PUZZLE_*`; `PUZZLE_NONE` outside Puzzle mode.
+    pub puzzle_status: u8,
+    /// Temporary puzzle message, e.g. "Try again".
+    pub puzzle_message: &'static str,
+    /// Name of the active puzzle, empty outside Puzzle mode.
+    pub puzzle_title: &'static str,
+    /// True while a puzzle hint is highlighted.
+    pub puzzle_hint: bool,
+    /// True while the mode menu is open.
+    pub menu_open: bool,
 }
 
 impl Default for Snapshot {
@@ -88,6 +135,14 @@ impl Default for Snapshot {
             check: false,
             checkmate: false,
             over: false,
+            mode: MODE_PLAY,
+            ply: 0,
+            ply_count: 1,
+            puzzle_status: PUZZLE_NONE,
+            puzzle_message: "",
+            puzzle_title: "",
+            puzzle_hint: false,
+            menu_open: false,
         }
     }
 }
@@ -106,7 +161,7 @@ impl Snapshot {
     }
 
     /// A board snapshot built from the game and input state.
-    pub fn board(game: &crate::game::Game, input: &super::input::InputState) -> Self {
+    pub fn board(game: &crate::game::Game, input: &super::input::InputState, mode: u8) -> Self {
         let mut snapshot = Self {
             screen: SCREEN_GAME,
             turn: match game.turn() {
@@ -116,6 +171,9 @@ impl Snapshot {
             check: game.is_check(),
             checkmate: game.is_checkmate(),
             over: game.is_game_over(),
+            mode,
+            ply: game.ply() as u16,
+            ply_count: game.ply_count() as u16,
             ..Self::default()
         };
         for index in 0..64u8 {
@@ -350,6 +408,21 @@ fn action_to_command(node: u64) -> Option<Command> {
             Some(Command::Promote((id - PROMOTION_BASE) as u8))
         }
         PROMOTION_CANCEL => Some(Command::CancelPromotion),
+        id if (NAV_BASE..NAV_BASE + 5).contains(&id) => match id - NAV_BASE {
+            0 => Some(Command::NavFirst),
+            1 => Some(Command::NavPrev),
+            2 => Some(Command::NavNext),
+            3 => Some(Command::NavLast),
+            _ => Some(Command::Menu),
+        },
+        id if (PUZZLE_BASE..PUZZLE_BASE + 3).contains(&id) => match id - PUZZLE_BASE {
+            0 => Some(Command::PuzzleHint),
+            1 => Some(Command::PuzzleSolution),
+            _ => Some(Command::PuzzleNext),
+        },
+        id if (MENU_BASE..MENU_BASE + 4).contains(&id) => {
+            Some(Command::SelectMode((id - MENU_BASE) as u8))
+        }
         _ => None,
     }
 }
@@ -377,7 +450,7 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
         nodes.push((NodeId(STATUS), status));
 
         let mut hint = Node::new(Role::Label);
-        hint.set_value(HINT_TEXT);
+        hint.set_value(hint_text(snapshot));
         root.push_child(NodeId(HINT));
         nodes.push((NodeId(HINT), hint));
 
@@ -432,8 +505,82 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
             focus = NodeId(PROMOTION_BASE);
         }
 
+        let nav_labels = [
+            "First move",
+            "Previous move",
+            "Next move",
+            "Last move",
+            "Menu",
+        ];
+        let nav_enabled = [
+            nav_history_enabled(snapshot),
+            nav_history_enabled(snapshot),
+            nav_history_enabled(snapshot),
+            nav_history_enabled(snapshot),
+            true,
+        ];
+        let mut nav_group = Node::new(Role::Group);
+        nav_group.set_label("Move list navigation");
+        for (index, label) in nav_labels.iter().enumerate() {
+            let mut button = Node::new(Role::Button);
+            button.set_label(*label);
+            if nav_enabled[index] {
+                button.add_action(Action::Click);
+            }
+            let id = NodeId(NAV_BASE + index as u64);
+            nav_group.push_child(id);
+            nodes.push((id, button));
+        }
+        root.push_child(NodeId(NAV_GROUP));
+        nodes.push((NodeId(NAV_GROUP), nav_group));
+
+        if snapshot.mode == MODE_PUZZLE {
+            let puzzle_labels = ["Get a hint", "View the solution", "Next puzzle"];
+            let puzzle_enabled = [
+                snapshot.puzzle_status == PUZZLE_YOUR_TURN,
+                snapshot.puzzle_status != PUZZLE_SOLUTION,
+                true,
+            ];
+            let mut puzzle_group = Node::new(Role::Group);
+            puzzle_group.set_label("Puzzle controls");
+            for (index, label) in puzzle_labels.iter().enumerate() {
+                let mut button = Node::new(Role::Button);
+                button.set_label(*label);
+                if puzzle_enabled[index] {
+                    button.add_action(Action::Click);
+                }
+                let id = NodeId(PUZZLE_BASE + index as u64);
+                puzzle_group.push_child(id);
+                nodes.push((id, button));
+            }
+            root.push_child(NodeId(PUZZLE_GROUP));
+            nodes.push((NodeId(PUZZLE_GROUP), puzzle_group));
+        }
+
+        if snapshot.menu_open {
+            let mut menu_group = Node::new(Role::Group);
+            menu_group.set_label("Mode menu");
+            for (index, label) in ["Play", "Analysis", "Editor", "Puzzle"].iter().enumerate() {
+                let mut choice = Node::new(Role::Button);
+                choice.set_label(*label);
+                if snapshot.mode == index as u8 {
+                    choice.set_selected(true);
+                }
+                choice.add_action(Action::Click);
+                let id = NodeId(MENU_BASE + index as u64);
+                menu_group.push_child(id);
+                nodes.push((id, choice));
+            }
+            root.push_child(NodeId(MENU_GROUP));
+            nodes.push((NodeId(MENU_GROUP), menu_group));
+        }
+
         let mut restart = Node::new(Role::Button);
-        restart.set_label("Restart game (R)");
+        restart.set_label(if snapshot.mode == MODE_PUZZLE {
+            "Restart puzzle (R)"
+        } else {
+            "Restart game (R)"
+        });
         restart.add_action(Action::Click);
         root.push_child(NodeId(RESTART));
         nodes.push((NodeId(RESTART), restart));
@@ -517,9 +664,57 @@ fn square_description(snapshot: &Snapshot, index: u8) -> String {
     description
 }
 
+fn mode_name(mode: u8) -> &'static str {
+    match mode {
+        MODE_ANALYSIS => "Analysis",
+        MODE_EDITOR => "Editor",
+        MODE_PUZZLE => "Puzzle",
+        _ => "Play",
+    }
+}
+
+/// True while the move-list nav buttons can step history safely.
+fn nav_history_enabled(snapshot: &Snapshot) -> bool {
+    snapshot.mode != MODE_PUZZLE
+        || matches!(snapshot.puzzle_status, PUZZLE_SOLVED | PUZZLE_SOLUTION)
+}
+
+fn hint_text(snapshot: &Snapshot) -> String {
+    let step = if snapshot.mode == MODE_PUZZLE {
+        "Use Get a hint, View the solution or Next puzzle."
+    } else if snapshot.mode == MODE_ANALYSIS {
+        "Left or Right or comma or period steps moves. Home and End jump."
+    } else {
+        "Comma or period steps moves. Home and End jump."
+    };
+    let restart = if snapshot.mode == MODE_PUZZLE {
+        "R restarts the puzzle."
+    } else {
+        "R restarts."
+    };
+    format!(
+        "Click a piece then a square, or drag it. Arrows and Enter also work. {step} Tab changes mode. {restart}"
+    )
+}
+
 fn status_text(snapshot: &Snapshot) -> String {
     let side = if snapshot.turn == 1 { "White" } else { "Black" };
-    if snapshot.checkmate {
+    let mode = mode_name(snapshot.mode);
+    let ply = snapshot.ply;
+    let last = snapshot.ply_count.saturating_sub(1);
+    let base = if snapshot.mode == MODE_PUZZLE {
+        if !snapshot.puzzle_message.is_empty() {
+            format!("{}.", snapshot.puzzle_message.trim_end_matches(['!', '.']))
+        } else if snapshot.puzzle_hint {
+            "Hint highlighted. Find the best move.".to_string()
+        } else {
+            match snapshot.puzzle_status {
+                PUZZLE_SOLVED => "Puzzle solved.".to_string(),
+                PUZZLE_SOLUTION => "Solution shown.".to_string(),
+                _ => format!("Find the best move for {}.", side.to_lowercase()),
+            }
+        }
+    } else if snapshot.checkmate {
         let winner = if snapshot.turn == 1 { "Black" } else { "White" };
         format!("Checkmate. {winner} wins. Press R to restart.")
     } else if snapshot.over {
@@ -528,7 +723,13 @@ fn status_text(snapshot: &Snapshot) -> String {
         format!("{side} king is in check. {side} to move.")
     } else {
         format!("{side} to move.")
-    }
+    };
+    let title = if snapshot.mode == MODE_PUZZLE && !snapshot.puzzle_title.is_empty() {
+        format!("{} ", snapshot.puzzle_title)
+    } else {
+        String::new()
+    };
+    format!("{mode} mode. {title}{base} Ply {ply} of {last}.")
 }
 
 /// Returns the NSView that hosts the macroquad canvas, for the macOS adapter.
@@ -601,9 +802,26 @@ mod tests {
             action_to_command(PROMOTION_CANCEL),
             Some(Command::CancelPromotion)
         );
+        assert_eq!(action_to_command(NAV_BASE), Some(Command::NavFirst));
+        assert_eq!(action_to_command(NAV_BASE + 4), Some(Command::Menu));
+        assert_eq!(action_to_command(PUZZLE_BASE), Some(Command::PuzzleHint));
+        assert_eq!(
+            action_to_command(PUZZLE_BASE + 1),
+            Some(Command::PuzzleSolution)
+        );
+        assert_eq!(
+            action_to_command(PUZZLE_BASE + 2),
+            Some(Command::PuzzleNext)
+        );
+        assert_eq!(action_to_command(MENU_BASE), Some(Command::SelectMode(0)));
+        assert_eq!(
+            action_to_command(MENU_BASE + 3),
+            Some(Command::SelectMode(3))
+        );
         // Non-actionable and out-of-range nodes produce no command.
         assert_eq!(action_to_command(ROOT), None);
         assert_eq!(action_to_command(SQUARE_BASE + 64), None);
+        assert_eq!(action_to_command(MENU_BASE + 4), None);
     }
 
     #[test]
@@ -612,13 +830,17 @@ mod tests {
         assert!(node(&splash, PROMPT).supports_action(Action::Click));
         assert!(!node(&splash, PROMPT).supports_action(Action::Focus));
 
-        let board = build_tree(&Snapshot::board(&Game::new(), &InputState::new()));
+        let board = build_tree(&Snapshot::board(
+            &Game::new(),
+            &InputState::new(),
+            MODE_PLAY,
+        ));
         for id in [SQUARE_BASE, RESTART] {
             assert!(node(&board, id).supports_action(Action::Click), "{id}");
             assert!(!node(&board, id).supports_action(Action::Focus), "{id}");
         }
 
-        let mut promotion = Snapshot::board(&Game::new(), &InputState::new());
+        let mut promotion = Snapshot::board(&Game::new(), &InputState::new(), MODE_PLAY);
         promotion.promotion = Some((square_index(Square::E8), 1));
         let tree = build_tree(&promotion);
         assert!(node(&tree, PROMOTION_BASE).supports_action(Action::Click));
@@ -638,21 +860,25 @@ mod tests {
 
     #[test]
     fn board_tree_names_pieces_turn_and_controls() {
-        let snapshot = Snapshot::board(&Game::new(), &InputState::new());
+        let snapshot = Snapshot::board(&Game::new(), &InputState::new(), MODE_PLAY);
 
         assert_eq!(snapshot.turn, 1);
         assert_eq!(snapshot.pieces[square_index(Square::E1) as usize], (1, 6));
         assert_eq!(snapshot.pieces[square_index(Square::E2) as usize], (1, 1));
         assert_eq!(snapshot.pieces[square_index(Square::E4) as usize], (0, 0));
         assert_eq!(snapshot.focus, Some(square_index(Square::E1)));
+        assert_eq!(snapshot.mode, MODE_PLAY);
+        assert_eq!(snapshot.ply, 0);
+        assert_eq!(snapshot.ply_count, 1);
 
         let tree = build_tree(&snapshot);
-        assert!(
-            node(&tree, STATUS)
-                .label()
-                .unwrap()
-                .starts_with("White to move")
-        );
+        let status = node(&tree, STATUS).label().unwrap();
+        assert!(status.contains("Play mode"));
+        assert!(status.contains("White to move."));
+        assert!(status.contains("Ply 0 of 0."));
+        let hint = node(&tree, HINT).value().unwrap();
+        assert!(hint.contains("Tab changes mode"));
+        assert!(hint.contains("Comma or period steps moves"));
         assert_eq!(node(&tree, GRID).children().len(), 64);
         assert_eq!(
             node(&tree, SQUARE_BASE + square_index(Square::E1) as u64).label(),
@@ -671,18 +897,24 @@ mod tests {
     #[test]
     fn board_snapshot_changes_after_a_move() {
         let mut game = Game::new();
-        let before = Snapshot::board(&game, &InputState::new());
+        let before = Snapshot::board(&game, &InputState::new(), MODE_PLAY);
         game.try_play(Square::E2, Square::E4).expect("legal move");
-        let after = Snapshot::board(&game, &InputState::new());
+        let after = Snapshot::board(&game, &InputState::new(), MODE_ANALYSIS);
         assert_ne!(before, after);
         assert_eq!(after.turn, 2);
+        assert_eq!(after.mode, MODE_ANALYSIS);
+        assert_eq!(after.ply, 1);
+        assert_eq!(after.ply_count, 2);
         assert_eq!(after.pieces[square_index(Square::E2) as usize], (0, 0));
         assert_eq!(after.pieces[square_index(Square::E4) as usize], (1, 1));
+        let status = status_text(&after);
+        assert!(status.contains("Analysis mode"));
+        assert!(status.contains("Ply 1 of 1."));
     }
 
     #[test]
     fn promotion_tree_offers_four_choices_and_takes_focus() {
-        let mut snapshot = Snapshot::board(&Game::new(), &InputState::new());
+        let mut snapshot = Snapshot::board(&Game::new(), &InputState::new(), MODE_PLAY);
         snapshot.promotion = Some((square_index(Square::E8), 1));
         let tree = build_tree(&snapshot);
         assert_eq!(node(&tree, PROMOTION_GROUP).children().len(), 5);
@@ -705,23 +937,72 @@ mod tests {
         let mut snapshot = Snapshot::first_run(false);
         snapshot.screen = SCREEN_GAME;
         snapshot.turn = 1;
-        assert_eq!(status_text(&snapshot), "White to move.");
+        snapshot.mode = MODE_PLAY;
+        snapshot.ply = 0;
+        snapshot.ply_count = 1;
+        assert_eq!(
+            status_text(&snapshot),
+            "Play mode. White to move. Ply 0 of 0."
+        );
         snapshot.check = true;
         assert_eq!(
             status_text(&snapshot),
-            "White king is in check. White to move."
+            "Play mode. White king is in check. White to move. Ply 0 of 0."
         );
         snapshot.checkmate = true;
         assert_eq!(
             status_text(&snapshot),
-            "Checkmate. Black wins. Press R to restart."
+            "Play mode. Checkmate. Black wins. Press R to restart. Ply 0 of 0."
         );
         snapshot.check = false;
         snapshot.checkmate = false;
         snapshot.over = true;
         assert_eq!(
             status_text(&snapshot),
-            "Game over. The game is drawn. Press R to restart."
+            "Play mode. Game over. The game is drawn. Press R to restart. Ply 0 of 0."
         );
+        snapshot.over = false;
+        snapshot.mode = MODE_ANALYSIS;
+        snapshot.ply = 3;
+        snapshot.ply_count = 8;
+        assert_eq!(
+            status_text(&snapshot),
+            "Analysis mode. White to move. Ply 3 of 7."
+        );
+    }
+
+    #[test]
+    fn puzzle_tree_exposes_puzzle_and_menu_controls() {
+        let mut snapshot = Snapshot::board(&Game::new(), &InputState::new(), MODE_PUZZLE);
+        snapshot.puzzle_status = PUZZLE_YOUR_TURN;
+        snapshot.puzzle_message = "Try again";
+        snapshot.puzzle_hint = true;
+        snapshot.menu_open = true;
+        let tree = build_tree(&snapshot);
+
+        assert_eq!(
+            node(&tree, STATUS).label(),
+            Some("Puzzle mode. Try again. Ply 0 of 0.")
+        );
+        assert_eq!(node(&tree, RESTART).label(), Some("Restart puzzle (R)"));
+        assert_eq!(node(&tree, NAV_GROUP).children().len(), 5);
+        assert_eq!(node(&tree, NAV_BASE).label(), Some("First move"));
+        assert!(!node(&tree, NAV_BASE).supports_action(Action::Click));
+        assert_eq!(node(&tree, PUZZLE_GROUP).children().len(), 3);
+        assert_eq!(node(&tree, PUZZLE_BASE).label(), Some("Get a hint"));
+        assert_eq!(
+            node(&tree, PUZZLE_BASE + 1).label(),
+            Some("View the solution")
+        );
+        assert_eq!(node(&tree, PUZZLE_BASE + 2).label(), Some("Next puzzle"));
+        assert!(node(&tree, PUZZLE_BASE).supports_action(Action::Click));
+        assert_eq!(node(&tree, MENU_GROUP).children().len(), 4);
+        assert_eq!(node(&tree, MENU_BASE + 3).label(), Some("Puzzle"));
+        assert!(node(&tree, MENU_BASE + 3).supports_action(Action::Click));
+
+        snapshot.puzzle_status = PUZZLE_SOLVED;
+        let solved = build_tree(&snapshot);
+        assert!(node(&solved, NAV_BASE).supports_action(Action::Click));
+        assert!(node(&solved, NAV_BASE + 4).supports_action(Action::Click));
     }
 }

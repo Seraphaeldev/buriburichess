@@ -5,11 +5,11 @@ use macroquad::Error;
 use macroquad::color::{Color, WHITE};
 use macroquad::input::{MouseButton, get_last_key_pressed, is_mouse_button_pressed};
 use macroquad::math::Vec2;
-use macroquad::text::{draw_text, measure_text};
 use macroquad::texture::{DrawTextureParams, Image, Texture2D, draw_texture_ex};
 use macroquad::window::{screen_height, screen_width};
 
 use crate::anim::{SplashTween, ease_in_out_sine};
+use crate::ui::text;
 use crate::ui::theme;
 
 const MASCOT_BYTES: &[u8] = include_bytes!("../../assets/splash/pawn-mascot.png");
@@ -138,8 +138,8 @@ pub fn draw_title(assets: &SplashAssets, now: f64, alpha: f32) {
     };
     let prompt_alpha = alpha * (0.45 + 0.55 * ease_in_out_sine(ping_pong));
     let prompt_size = PROMPT_SIZE * theme::text_scale();
-    let prompt_width = measure_text(PROMPT, None, prompt_size as u16, 1.0).width;
-    draw_text(
+    let prompt_width = text::measure(PROMPT, prompt_size);
+    text::draw(
         PROMPT,
         center_x - prompt_width * 0.5,
         wordmark_y + wordmark_height + 64.0 * theme::text_scale(),
