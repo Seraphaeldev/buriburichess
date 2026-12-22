@@ -419,6 +419,7 @@ async fn main() {
                         layout.draw_editor(editor.board(), &sprites);
                         draw_mode_bar(mode, &game, now);
                         editor.draw(&sprites, &layout);
+                        panel::draw_editor_controls(mode, menu_open);
                         animating = false;
                     }
                     Mode::Play | Mode::Analysis | Mode::Puzzle => {
@@ -582,7 +583,9 @@ async fn main() {
                 } else {
                     ""
                 },
-                puzzle_hint_square: puzzle.hint_active(now).map(square_index),
+                puzzle_hint_square: (mode == Mode::Puzzle)
+                    .then(|| puzzle.hint_active(now).map(square_index))
+                    .flatten(),
                 menu_open,
                 ..Snapshot::board(&game, &input, mode.code())
             },

@@ -712,4 +712,39 @@ mod tests {
         game.go_back();
         assert_eq!(game.ply(), 0);
     }
+
+    #[test]
+    fn filtered_wrong_move_remains_last_for_takeback() {
+        let mut game =
+            Game::from_fen("7k/6pp/p7/8/8/8/5PPP/3R2K1 b - - 0 1").expect("valid puzzle FEN");
+        game.try_play_uci("a6a5").expect("opponent's first move");
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let filter = |probe: &Game, _: Square, _: Square, _: Option<Role>| {
+            assert_eq!(probe.ply_count(), 2);
+            CommitOutcome::Wrong
+        };
+
+        assert!(!input.activate_square_filtered(
+            Square::D1,
+            &mut game,
+            &layout,
+            &mut animations,
+            1.0,
+            filter,
+        ));
+        assert!(input.activate_square_filtered(
+            Square::D2,
+            &mut game,
+            &layout,
+            &mut animations,
+            1.0,
+            filter,
+        ));
+        assert_eq!(game.ply_count(), 3);
+        game.go_end();
+        assert!(game.truncate_last());
+        assert_eq!(game.ply_count(), 2);
+    }
 }

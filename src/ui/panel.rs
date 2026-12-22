@@ -10,6 +10,7 @@ use macroquad::input::{MouseButton, is_mouse_button_pressed, mouse_position};
 use macroquad::math::{Rect, Vec2};
 use macroquad::shapes::{draw_rectangle, draw_rectangle_lines};
 use macroquad::texture::{DrawTextureParams, draw_texture_ex};
+use macroquad::window::{screen_height, screen_width};
 use shakmaty::{Color, Piece, Role};
 
 use crate::game::Game;
@@ -670,12 +671,11 @@ fn menu_button_rects(panel: Rect, scale: f32) -> [Rect; 4] {
     })
 }
 
-fn draw_menu(panel: Rect, mode: Mode, scale: f32) {
-    let rect = menu_rect(panel, scale);
+fn draw_menu_at(rect: Rect, buttons: [Rect; 4], mode: Mode, scale: f32) {
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, theme::CARD);
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0, theme::FOCUS);
     let size = 13.0 * scale;
-    for (button, choice) in menu_button_rects(panel, scale).into_iter().zip(ALL_MODES) {
+    for (button, choice) in buttons.into_iter().zip(ALL_MODES) {
         let active = choice == mode;
         if active {
             draw_rectangle(button.x, button.y, button.w, button.h, theme::PANEL_ACTIVE);
@@ -687,6 +687,70 @@ fn draw_menu(panel: Rect, mode: Mode, scale: f32) {
             size,
             if active { theme::TEXT } else { theme::MUTED },
         );
+    }
+}
+
+fn draw_menu(panel: Rect, mode: Mode, scale: f32) {
+    draw_menu_at(
+        menu_rect(panel, scale),
+        menu_button_rects(panel, scale),
+        mode,
+        scale,
+    );
+}
+
+/// Bottom-right mode menu button used in Editor, where the board is full width.
+fn editor_menu_button_rect(scale: f32) -> Rect {
+    Rect::new(
+        screen_width() - 72.0 * scale,
+        screen_height() - 42.0 * scale,
+        56.0 * scale,
+        28.0 * scale,
+    )
+}
+
+fn editor_menu_rect(scale: f32, button: Rect) -> Rect {
+    let h = 4.0 * 34.0 * scale + 12.0 * scale;
+    Rect::new(
+        button.x + button.w - 144.0 * scale,
+        button.y - h - 8.0 * scale,
+        144.0 * scale,
+        h,
+    )
+}
+
+fn editor_menu_button_rects(menu: Rect, scale: f32) -> [Rect; 4] {
+    let row_h = 34.0 * scale;
+    let pad = 6.0 * scale;
+    std::array::from_fn(|index| {
+        Rect::new(
+            menu.x + pad,
+            menu.y + pad + index as f32 * row_h,
+            menu.w - 2.0 * pad,
+            row_h - 2.0 * scale,
+        )
+    })
+}
+
+/// Draws the Editor's Menu button and, when open, its mode selection overlay.
+pub fn draw_editor_controls(mode: Mode, menu_open: bool) {
+    let scale = scale();
+    let button = editor_menu_button_rect(scale);
+    draw_rectangle(button.x, button.y, button.w, button.h, theme::PANEL_ALT);
+    draw_rectangle_lines(button.x, button.y, button.w, button.h, 1.0, theme::BORDER);
+    let label = "Menu";
+    let size = 12.0 * scale;
+    let width = text::measure(label, size);
+    text::draw(
+        label,
+        button.x + (button.w - width) * 0.5,
+        button.y + button.h * 0.66,
+        size,
+        theme::TEXT,
+    );
+    if menu_open {
+        let menu = editor_menu_rect(scale, button);
+        draw_menu_at(menu, editor_menu_button_rects(menu, scale), mode, scale);
     }
 }
 
@@ -705,15 +769,32 @@ pub fn handle_click(
     let panel = layout.panel_rect();
     let scale = scale();
 
-    if menu_open {
-        if !panel.contains(point) {
-            return Some(PanelAction::Menu);
+    if mode == Mode::Editor {
+        let button = editor_menu_button_rect(scale);
+        if menu_open {
+            let menu = editor_menu_rect(scale, button);
+            return editor_menu_button_rects(menu, scale)
+                .into_iter()
+                .zip(ALL_MODES)
+                .find(|(rect, _)| rect.contains(point))
+                .map(|(_, choice)| PanelAction::SelectMode(choice))
+                .or_else(|| {
+                    (!menu.contains(point) && !button.contains(point)).then_some(PanelAction::Menu)
+                });
         }
-        return menu_button_rects(panel, scale)
+        return button.contains(point).then_some(PanelAction::Menu);
+    }
+
+    if menu_open {
+        let menu = menu_rect(panel, scale);
+        if let Some((_, choice)) = menu_button_rects(panel, scale)
             .into_iter()
             .zip(ALL_MODES)
             .find(|(rect, _)| rect.contains(point))
-            .map(|(_, choice)| PanelAction::SelectMode(choice));
+        {
+            return Some(PanelAction::SelectMode(choice));
+        }
+        return (!panel.contains(point) && !menu.contains(point)).then_some(PanelAction::Menu);
     }
 
     let list = list_rect(layout);
@@ -823,6 +904,20 @@ mod tests {
                     nav.y + nav.h <= panel.y + panel.h + 0.01,
                     "h={panel_h} scale={scale}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_menu_buttons_stay_inside_the_menu_bounds() {
+        for panel_h in [102.4, 186.0, 400.0] {
+            let panel = Rect::new(100.0, 50.0, 240.0, panel_h);
+            let menu = menu_rect(panel, 0.8);
+            for button in menu_button_rects(panel, 0.8) {
+                assert!(menu.contains(Vec2::new(
+                    button.x + button.w * 0.5,
+                    button.y + button.h * 0.5
+                )));
             }
         }
     }
