@@ -770,15 +770,35 @@ fn editor_menu_action(
         return None;
     }
     let menu = editor_menu_rect(scale, button);
-    editor_menu_button_rects(menu, scale)
-        .into_iter()
-        .zip(ALL_MODES)
-        .find(|(rect, _)| rect.contains(point))
-        .map(|(_, choice)| PanelAction::SelectMode(choice))
-        .or_else(|| (!menu.contains(point)).then_some(PanelAction::Menu))
+    // Consume every click while the menu is open, including its padding, so
+    // it never falls through to the board editor.
+    Some(
+        editor_menu_button_rects(menu, scale)
+            .into_iter()
+            .zip(ALL_MODES)
+            .find(|(rect, _)| rect.contains(point))
+            .map(|(_, choice)| PanelAction::SelectMode(choice))
+            .unwrap_or(PanelAction::Menu),
+    )
 }
 
 /// Reads a left click on the panel and returns the action it represents.
+/// Resolves clicks while the non-Editor mode menu is open.
+fn panel_menu_action(point: Vec2, panel: Rect, scale: f32) -> Option<PanelAction> {
+    let menu = menu_rect(panel, scale);
+    if let Some((_, choice)) = menu_button_rects(panel, scale)
+        .into_iter()
+        .zip(ALL_MODES)
+        .find(|(rect, _)| rect.contains(point))
+    {
+        return Some(PanelAction::SelectMode(choice));
+    }
+    if nav_button_rects(nav_rect_for(panel, scale), scale)[4].contains(point) {
+        return Some(PanelAction::Menu);
+    }
+    (!panel.contains(point) && !menu.contains(point)).then_some(PanelAction::Menu)
+}
+
 pub fn handle_click(
     game: &Game,
     layout: &BoardLayout,
@@ -798,15 +818,7 @@ pub fn handle_click(
     }
 
     if menu_open {
-        let menu = menu_rect(panel, scale);
-        if let Some((_, choice)) = menu_button_rects(panel, scale)
-            .into_iter()
-            .zip(ALL_MODES)
-            .find(|(rect, _)| rect.contains(point))
-        {
-            return Some(PanelAction::SelectMode(choice));
-        }
-        return (!panel.contains(point) && !menu.contains(point)).then_some(PanelAction::Menu);
+        return panel_menu_action(point, panel, scale);
     }
 
     let list = list_rect(layout);
@@ -949,6 +961,38 @@ mod tests {
         assert_eq!(
             editor_menu_action(row_center, true, scale, width, height),
             Some(PanelAction::SelectMode(Mode::Play))
+        );
+        let padding = Vec2::new(menu.x + menu.w * 0.5, menu.y + 2.0 * scale);
+        assert_eq!(
+            editor_menu_action(padding, true, scale, width, height),
+            Some(PanelAction::Menu)
+        );
+    }
+
+    #[test]
+    fn panel_menu_button_closes_the_open_menu() {
+        let scale = 0.9;
+        let panel = Rect::new(100.0, 50.0, 240.0, 400.0);
+        let nav = nav_rect_for(panel, scale);
+        let menu_button = nav_button_rects(nav, scale)[4];
+        let center = Vec2::new(
+            menu_button.x + menu_button.w * 0.5,
+            menu_button.y + menu_button.h * 0.5,
+        );
+        assert_eq!(
+            panel_menu_action(center, panel, scale),
+            Some(PanelAction::Menu)
+        );
+        let row = menu_button_rects(panel, scale)[3];
+        let row_center = Vec2::new(row.x + row.w * 0.5, row.y + row.h * 0.5);
+        assert_eq!(
+            panel_menu_action(row_center, panel, scale),
+            Some(PanelAction::SelectMode(Mode::Editor))
+        );
+        let outside = Vec2::new(10.0, 10.0);
+        assert_eq!(
+            panel_menu_action(outside, panel, scale),
+            Some(PanelAction::Menu)
         );
     }
 

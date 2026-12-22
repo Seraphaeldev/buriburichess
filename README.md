@@ -42,7 +42,7 @@ cargo run --release
 - **Promotion:** choose queen/rook/bishop/knight with the mouse or keys `1`–`4`
 - **Modes:** `Tab` cycles Play / Analysis / Puzzle / Editor; the **Menu** button in the nav bar selects a mode directly
 - **Move list:** `,`/`.` step through moves and `Home`/`End` jump to start/end in Play and Analysis; in Analysis `Left`/`Right` also step (instead of moving board focus)
-- **Puzzle:** the opponent's first move plays automatically; use **Get a hint**, **View the solution** and **Next puzzle** in the prompt card (also exposed to screen readers). Wrong moves show "Try again" and are taken back; any immediate checkmate is accepted.
+- **Puzzle:** the opponent's first move plays automatically; use **Get a hint** (`H`), **View the solution** (`V`) and **Next puzzle** (`N`) in the prompt card or with the keyboard (also exposed to screen readers). Wrong moves show "Try again" and are taken back; any immediate checkmate is accepted.
 - **Editor:** click a palette piece or `X`, then a square; `C` clear, `S` start position, `T` side to move, `Enter` play from the position
 
 ## Build

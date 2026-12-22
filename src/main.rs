@@ -160,6 +160,7 @@ async fn main() {
                 }
             }
             Screen::Game => {
+                let before_mode = mode;
                 pending_commands.extend(commands);
                 let (width, height) = (screen_width(), screen_height());
                 let mut layout = match mode {
@@ -216,6 +217,42 @@ async fn main() {
                     pending_commands.clear();
                 }
 
+                // Puzzle controls stay available even while board input is paused.
+                if mode == Mode::Puzzle {
+                    if is_key_pressed(KeyCode::H) {
+                        puzzle.get_hint(now);
+                    }
+                    if is_key_pressed(KeyCode::V) {
+                        show_puzzle_solution(
+                            &mut puzzle,
+                            &mut game,
+                            &mut animations,
+                            &mut input,
+                            &mut pending_reply_at,
+                            &mut takeback_at,
+                            now,
+                        );
+                    }
+                    if is_key_pressed(KeyCode::N) {
+                        epoch = epoch.wrapping_add(1);
+                        pending_commands.clear();
+                        let started = next_puzzle(
+                            &mut puzzle,
+                            &mut game,
+                            &mut board_flipped,
+                            &mut animations,
+                            &mut input,
+                            &mut pending_reply_at,
+                            &mut takeback_at,
+                            now,
+                        );
+                        if started {
+                            layout = BoardLayout::new_with_panel(width, height, board_flipped);
+                            animate_last_move(&game, &layout, &mut animations, now);
+                        }
+                    }
+                }
+
                 // Delayed puzzle transitions must wake the blocking loop.
                 if let Some(at) = takeback_at
                     && now >= at
@@ -261,23 +298,28 @@ async fn main() {
                     match action {
                         PanelAction::Jump(ply) if mouse_nav_ok => {
                             game.go_to(ply);
+                            animations.clear();
                             input.clear();
                             pending_commands.clear();
                         }
                         PanelAction::First if mouse_nav_ok => {
                             game.go_start();
+                            animations.clear();
                             input.clear();
                         }
                         PanelAction::Prev if mouse_nav_ok => {
                             game.go_back();
+                            animations.clear();
                             input.clear();
                         }
                         PanelAction::Next if mouse_nav_ok => {
                             game.go_forward();
+                            animations.clear();
                             input.clear();
                         }
                         PanelAction::Last if mouse_nav_ok => {
                             game.go_end();
+                            animations.clear();
                             input.clear();
                         }
                         PanelAction::Jump(_)
@@ -327,19 +369,19 @@ async fn main() {
                         }
                         PanelAction::NextPuzzle => {
                             if mode == Mode::Puzzle {
-                                puzzle = puzzle.next();
                                 epoch = epoch.wrapping_add(1);
-                                pending_reply_at = None;
-                                takeback_at = None;
                                 pending_commands.clear();
-                                if start_puzzle(
+                                let started = next_puzzle(
                                     &mut puzzle,
                                     &mut game,
+                                    &mut board_flipped,
                                     &mut animations,
                                     &mut input,
+                                    &mut pending_reply_at,
+                                    &mut takeback_at,
                                     now,
-                                ) {
-                                    board_flipped = puzzle.solver_color() == PieceColor::Black;
+                                );
+                                if started {
                                     layout =
                                         BoardLayout::new_with_panel(width, height, board_flipped);
                                     animate_last_move(&game, &layout, &mut animations, now);
@@ -351,7 +393,6 @@ async fn main() {
 
                 // Dispatch accessibility commands in every mode, stopping the
                 // batch when a mode change invalidates commands from the old tree.
-                let before_mode = mode;
                 let queued = std::mem::take(&mut pending_commands);
                 for command in queued {
                     // A command that changes mode, puzzle or game identity ends
@@ -468,6 +509,7 @@ async fn main() {
                                 navigated = true;
                             }
                             if navigated {
+                                animations.clear();
                                 input.clear();
                                 pending_commands.clear();
                             }
@@ -815,18 +857,22 @@ fn dispatch_command(
         Command::CancelPromotion => input.cancel_promotion(),
         Command::NavFirst if *mode != Mode::Editor && nav_ok => {
             game.go_start();
+            animations.clear();
             input.clear();
         }
         Command::NavPrev if *mode != Mode::Editor && nav_ok => {
             game.go_back();
+            animations.clear();
             input.clear();
         }
         Command::NavNext if *mode != Mode::Editor && nav_ok => {
             game.go_forward();
+            animations.clear();
             input.clear();
         }
         Command::NavLast if *mode != Mode::Editor && nav_ok => {
             game.go_end();
+            animations.clear();
             input.clear();
         }
         Command::NavFirst | Command::NavPrev | Command::NavNext | Command::NavLast => {}
@@ -868,13 +914,18 @@ fn dispatch_command(
             );
         }
         Command::PuzzleNext if *mode == Mode::Puzzle => {
-            *puzzle = puzzle.next();
             *epoch = epoch.wrapping_add(1);
-            *pending_reply_at = None;
-            *takeback_at = None;
-            *started_puzzle = start_puzzle(puzzle, game, animations, input, now);
+            *started_puzzle = next_puzzle(
+                puzzle,
+                game,
+                board_flipped,
+                animations,
+                input,
+                pending_reply_at,
+                takeback_at,
+                now,
+            );
             if *started_puzzle {
-                *board_flipped = puzzle.solver_color() == PieceColor::Black;
                 *layout = BoardLayout::new_with_panel(width, height, *board_flipped);
                 animate_last_move(game, layout, animations, now);
             }
@@ -928,6 +979,29 @@ fn start_puzzle(
     animations.clear();
     input.clear();
     true
+}
+
+/// Loads the next puzzle; returns true when its opening move needs animating.
+#[allow(clippy::too_many_arguments)]
+fn next_puzzle(
+    puzzle: &mut PuzzleRunner,
+    game: &mut Game,
+    board_flipped: &mut bool,
+    animations: &mut Animations,
+    input: &mut InputState,
+    pending_reply_at: &mut Option<f64>,
+    takeback_at: &mut Option<f64>,
+    now: f64,
+) -> bool {
+    *puzzle = puzzle.next();
+    *pending_reply_at = None;
+    *takeback_at = None;
+    if start_puzzle(puzzle, game, animations, input, now) {
+        *board_flipped = puzzle.solver_color() == PieceColor::Black;
+        true
+    } else {
+        false
+    }
 }
 
 /// Applies a mode change, preserving the ordinary game across Puzzle mode.
