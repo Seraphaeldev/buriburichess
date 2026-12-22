@@ -19,7 +19,7 @@ use shakmaty::Color as PieceColor;
 use crate::anim::{Animations, MoveAnimation, SCREEN_FADE, SplashTween, ease_in_out_sine};
 use crate::game::Game;
 use crate::puzzle::{Decision, PuzzleRunner, REPLY_DELAY, Status, TAKEBACK_DELAY};
-use crate::ui::a11y::{Command, ScreenReader, Snapshot, square_at};
+use crate::ui::a11y::{Command, ScreenReader, Snapshot, square_at, square_index};
 use crate::ui::board::{BoardLayout, BoardTurnRenderer, PROMOTION_ROLES};
 use crate::ui::editor::EditorState;
 use crate::ui::input::{CommitOutcome, InputState};
@@ -238,7 +238,16 @@ async fn main() {
                     }
                 }
 
-                let puzzle_view = (mode == Mode::Puzzle).then(|| puzzle_view(&puzzle, now));
+                let mut puzzle_view =
+                    (mode == Mode::Puzzle).then(|| puzzle_panel_view(&puzzle, now));
+                let mouse_nav_ok = nav_allowed(
+                    &animations,
+                    pending_reply_at,
+                    takeback_at,
+                    mode,
+                    &puzzle,
+                    now,
+                );
                 let panel_action =
                     panel::handle_click(&game, &layout, mode, puzzle_view, menu_open);
                 let mut mode_changed = false;
@@ -246,37 +255,32 @@ async fn main() {
 
                 if let Some(action) = panel_action {
                     match action {
-                        PanelAction::Jump(ply) => {
-                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
-                                game.go_to(ply);
-                                input.clear();
-                                pending_commands.clear();
-                            }
+                        PanelAction::Jump(ply) if mouse_nav_ok => {
+                            game.go_to(ply);
+                            input.clear();
+                            pending_commands.clear();
                         }
-                        PanelAction::First => {
-                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
-                                game.go_start();
-                                input.clear();
-                            }
+                        PanelAction::First if mouse_nav_ok => {
+                            game.go_start();
+                            input.clear();
                         }
-                        PanelAction::Prev => {
-                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
-                                game.go_back();
-                                input.clear();
-                            }
+                        PanelAction::Prev if mouse_nav_ok => {
+                            game.go_back();
+                            input.clear();
                         }
-                        PanelAction::Next => {
-                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
-                                game.go_forward();
-                                input.clear();
-                            }
+                        PanelAction::Next if mouse_nav_ok => {
+                            game.go_forward();
+                            input.clear();
                         }
-                        PanelAction::Last => {
-                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
-                                game.go_end();
-                                input.clear();
-                            }
+                        PanelAction::Last if mouse_nav_ok => {
+                            game.go_end();
+                            input.clear();
                         }
+                        PanelAction::Jump(_)
+                        | PanelAction::First
+                        | PanelAction::Prev
+                        | PanelAction::Next
+                        | PanelAction::Last => {}
                         PanelAction::Menu => menu_open = !menu_open,
                         PanelAction::SelectMode(choice) => {
                             started_puzzle = apply_mode_change(
@@ -378,6 +382,10 @@ async fn main() {
                         animate_last_move(&game, &layout, &mut animations, now);
                     }
                 }
+
+                // Refresh after input and commands so a hint requested this
+                // frame schedules its own expiry update.
+                puzzle_view = (mode == Mode::Puzzle).then(|| puzzle_panel_view(&puzzle, now));
 
                 match mode {
                     Mode::Editor => {
@@ -568,13 +576,13 @@ async fn main() {
             }
             Screen::Game => Snapshot {
                 puzzle_status: puzzle_status_code(mode, puzzle.status()),
-                puzzle_message: puzzle_view(&puzzle, now).message,
+                puzzle_message: puzzle_panel_view(&puzzle, now).message,
                 puzzle_title: if mode == Mode::Puzzle {
                     puzzle.puzzle().title
                 } else {
                     ""
                 },
-                puzzle_hint: puzzle.hint_active(now).is_some(),
+                puzzle_hint_square: puzzle.hint_active(now).map(square_index),
                 menu_open,
                 ..Snapshot::board(&game, &input, mode.code())
             },
@@ -589,7 +597,7 @@ async fn main() {
 }
 
 /// Builds the prompt-card view of the current puzzle.
-fn puzzle_view(runner: &PuzzleRunner, now: f64) -> PuzzleView {
+fn puzzle_panel_view(runner: &PuzzleRunner, now: f64) -> PuzzleView {
     PuzzleView {
         solver: runner.solver_color(),
         message: runner.message(now),

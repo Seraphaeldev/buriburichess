@@ -116,8 +116,8 @@ pub struct Snapshot {
     pub puzzle_message: &'static str,
     /// Name of the active puzzle, empty outside Puzzle mode.
     pub puzzle_title: &'static str,
-    /// True while a puzzle hint is highlighted.
-    pub puzzle_hint: bool,
+    /// Screen index of the hinted piece while a puzzle hint is highlighted.
+    pub puzzle_hint_square: Option<u8>,
     /// True while the mode menu is open.
     pub menu_open: bool,
 }
@@ -141,7 +141,7 @@ impl Default for Snapshot {
             puzzle_status: PUZZLE_NONE,
             puzzle_message: "",
             puzzle_title: "",
-            puzzle_hint: false,
+            puzzle_hint_square: None,
             menu_open: false,
         }
     }
@@ -635,9 +635,13 @@ fn role_code(role: PieceRole) -> u8 {
     }
 }
 
-fn square_label(snapshot: &Snapshot, index: u8) -> String {
+fn square_coordinate(index: u8) -> String {
     let (file, rank) = (index % 8, index / 8 + 1);
-    let coordinate = format!("{}{}", (b'a' + file) as char, rank);
+    format!("{}{}", (b'a' + file) as char, rank)
+}
+
+fn square_label(snapshot: &Snapshot, index: u8) -> String {
+    let coordinate = square_coordinate(index);
     let (color, role) = snapshot.pieces[index as usize];
     if role == 0 {
         format!("{coordinate}, empty")
@@ -660,6 +664,9 @@ fn square_description(snapshot: &Snapshot, index: u8) -> String {
     }
     if snapshot.focus == Some(index) {
         description.push_str("Focused. ");
+    }
+    if snapshot.puzzle_hint_square == Some(index) {
+        description.push_str("Hinted move starts here. ");
     }
     description
 }
@@ -710,8 +717,11 @@ fn status_text(snapshot: &Snapshot) -> String {
     let base = if snapshot.mode == MODE_PUZZLE {
         if !snapshot.puzzle_message.is_empty() {
             format!("{}.", snapshot.puzzle_message.trim_end_matches(['!', '.']))
-        } else if snapshot.puzzle_hint {
-            "Hint highlighted. Find the best move.".to_string()
+        } else if let Some(index) = snapshot.puzzle_hint_square {
+            format!(
+                "Hint highlights {}. Find the best move.",
+                square_coordinate(index)
+            )
         } else {
             match snapshot.puzzle_status {
                 PUZZLE_SOLVED => "Puzzle solved.".to_string(),
@@ -981,7 +991,7 @@ mod tests {
         let mut snapshot = Snapshot::board(&Game::new(), &InputState::new(), MODE_PUZZLE);
         snapshot.puzzle_status = PUZZLE_YOUR_TURN;
         snapshot.puzzle_message = "Try again";
-        snapshot.puzzle_hint = true;
+        snapshot.puzzle_hint_square = Some(square_index(Square::D1));
         snapshot.menu_open = true;
         let tree = build_tree(&snapshot);
 
@@ -990,6 +1000,15 @@ mod tests {
             Some("Puzzle mode. Try again. Ply 0 of 0.")
         );
         assert_eq!(node(&tree, RESTART).label(), Some("Restart puzzle (R)"));
+        assert_eq!(
+            node(&tree, SQUARE_BASE + square_index(Square::D1) as u64).description(),
+            Some("Hinted move starts here. ")
+        );
+        snapshot.puzzle_message = "";
+        assert_eq!(
+            status_text(&snapshot),
+            "Puzzle mode. Hint highlights d1. Find the best move. Ply 0 of 0."
+        );
         assert_eq!(node(&tree, NAV_GROUP).children().len(), 5);
         assert_eq!(node(&tree, NAV_BASE).label(), Some("First move"));
         assert!(!node(&tree, NAV_BASE).supports_action(Action::Click));

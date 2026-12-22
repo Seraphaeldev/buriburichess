@@ -108,6 +108,9 @@ const ROW_HEIGHT: f32 = 23.0;
 const CARD_HEIGHT: f32 = 132.0;
 const CARD_GAP: f32 = 8.0;
 const NAV_HEIGHT: f32 = 40.0;
+/// Room for the prompt heading/subtitle plus the three puzzle buttons.
+const PUZZLE_BUTTONS_MIN_HEIGHT: f32 = 88.0;
+const CARD_HINT_MIN_HEIGHT: f32 = 60.0;
 const ALL_MODES: [Mode; 4] = [Mode::Play, Mode::Analysis, Mode::Puzzle, Mode::Editor];
 const PUZZLE_BUTTONS: [&str; 3] = ["Get a hint", "View the solution", "Next puzzle"];
 const NAV_BUTTONS: [&str; 5] = ["|<", "<", ">", ">|", "Menu"];
@@ -514,10 +517,10 @@ fn draw_prompt(
             counter_size,
             theme::MUTED,
         );
-        if rect.h >= 42.0 * scale {
+        if rect.h >= PUZZLE_BUTTONS_MIN_HEIGHT * scale {
             draw_puzzle_buttons(rect, scale, view);
         }
-    } else {
+    } else if rect.h >= CARD_HINT_MIN_HEIGHT * scale {
         let hint = if mode == Mode::Analysis {
             "Left/Right or ,/. step  -  Home/End jump"
         } else {
@@ -737,7 +740,7 @@ pub fn handle_click(
     }
 
     let card = card_rect(layout);
-    if card.h >= 42.0 * scale && card.contains(point) {
+    if card.h >= PUZZLE_BUTTONS_MIN_HEIGHT * scale && card.contains(point) {
         let view = puzzle.filter(|_| mode == Mode::Puzzle)?;
         let enabled = puzzle_buttons_enabled(view);
         return puzzle_button_rects(card, scale)
