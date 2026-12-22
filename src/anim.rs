@@ -140,16 +140,30 @@ mod tests {
     }
 
     #[test]
-    fn board_turn_moves_from_one_side_to_the_other() {
+    fn board_turn_progress_always_goes_from_zero_to_one() {
         let mut animations = Animations::new();
-        animations.turn(false, true, 5.0);
+        assert_eq!(animations.turn_progress(5.0), None);
+
+        animations.turn(5.0);
         assert!(animations.board_turning(5.0));
-        assert!((animations.board_flip(false, 5.0) - 0.0).abs() < 1e-6);
-        assert!((animations.board_flip(true, 5.0 + BOARD_TURN_DURATION as f64) - 1.0).abs() < 1e-6);
+        assert_eq!(animations.turn_progress(5.0), Some(0.0));
+
+        let mut previous = 0.0;
+        for step in 1..=20 {
+            let now = 5.0 + step as f64 * BOARD_TURN_DURATION as f64 / 20.0;
+            let progress = animations.turn_progress(now).expect("turn in flight");
+            assert!((0.0..=1.0).contains(&progress));
+            assert!(progress >= previous, "turn progress went backwards");
+            previous = progress;
+        }
+        assert!((previous - 1.0).abs() < 1e-6);
 
         animations.update(5.0 + BOARD_TURN_DURATION as f64);
         assert!(!animations.board_turning(5.0 + BOARD_TURN_DURATION as f64));
-        assert!((animations.board_flip(true, 6.0) - 1.0).abs() < 1e-6);
+        assert_eq!(
+            animations.turn_progress(5.0 + BOARD_TURN_DURATION as f64),
+            None
+        );
     }
 }
 
@@ -230,8 +244,6 @@ pub struct Animations {
     shake_start: Option<f64>,
     check_start: Option<f64>,
     turn_start: Option<f64>,
-    turn_from: bool,
-    turn_to: bool,
 }
 
 impl Default for Animations {
@@ -248,8 +260,6 @@ impl Animations {
             shake_start: None,
             check_start: None,
             turn_start: None,
-            turn_from: false,
-            turn_to: false,
         }
     }
 
@@ -278,11 +288,9 @@ impl Animations {
         self.check_start = Some(now);
     }
 
-    /// Starts a board turn from one side to the other.
-    pub fn turn(&mut self, from: bool, to: bool, now: f64) {
+    /// Starts a 180° board turn from the current side to the other side.
+    pub fn turn(&mut self, now: f64) {
         self.turn_start = Some(now);
-        self.turn_from = from;
-        self.turn_to = to;
     }
 
     /// True while the board is turning.
@@ -291,17 +299,13 @@ impl Animations {
             .is_some_and(|start| now - start < BOARD_TURN_DURATION as f64)
     }
 
-    /// Continuous board orientation: 0 is White's side, 1 is Black's side.
-    /// `settled` is the orientation to use once no turn is in flight.
-    pub fn board_flip(&self, settled: bool, now: f64) -> f32 {
-        let Some(start) = self.turn_start else {
-            return if settled { 1.0 } else { 0.0 };
-        };
+    /// Progress of the turn in `0..1`, from the starting orientation to its
+    /// opposite. Always increases, regardless of which side is turning.
+    /// `None` when no turn is in flight.
+    pub fn turn_progress(&self, now: f64) -> Option<f32> {
+        let start = self.turn_start?;
         let elapsed = ((now - start) / BOARD_TURN_DURATION as f64) as f32;
-        let t = ease_in_out_sine(elapsed);
-        let from = if self.turn_from { 1.0 } else { 0.0 };
-        let to = if self.turn_to { 1.0 } else { 0.0 };
-        from + (to - from) * t
+        Some(ease_in_out_sine(elapsed.clamp(0.0, 1.0)))
     }
 
     /// Opacity envelope of the check pulse, or `None` when it has ended.

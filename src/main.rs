@@ -277,14 +277,16 @@ async fn main() {
                             && wanted_flip != board_flipped
                             && mode == Mode::Play
                         {
-                            animations.turn(board_flipped, wanted_flip, now);
+                            animations.turn(now);
                             board_flipped = wanted_flip;
                         }
 
                         let dragged = input.dragged_piece();
                         let view = input.view();
                         let turning = animations.board_turning(now);
-                        let flip = animations.board_flip(board_flipped, now);
+                        // `board_flipped` is already the destination side, so the
+                        // turn starts from the opposite (previous) orientation and
+                        // rotates 180° to reach `board_flipped` in either direction.
                         let draw_flipped = if turning {
                             !board_flipped
                         } else {
@@ -308,7 +310,7 @@ async fn main() {
                                 dragged.map(|(from, _)| from),
                                 &animations,
                                 now,
-                                flip * std::f32::consts::PI,
+                                animations.turn_progress(now).unwrap_or(0.0) * std::f32::consts::PI,
                             );
                         } else {
                             clear_background(theme::BACKGROUND);

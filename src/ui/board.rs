@@ -421,6 +421,12 @@ impl BoardLayout {
     }
 
     fn draw_coordinates(&self, alpha: f32) {
+        self.draw_coordinates_oriented(alpha, self.flipped());
+    }
+
+    /// Draws in-board coordinates for an explicit orientation. During a turn
+    /// the visible orientation flips halfway through the rotation.
+    fn draw_coordinates_oriented(&self, alpha: f32, flipped: bool) {
         if alpha <= 0.0 {
             return;
         }
@@ -428,10 +434,10 @@ impl BoardLayout {
         let font_size = (self.square * 0.16).max(8.0);
         let pad = self.square * 0.04;
         for index in 0..8u32 {
-            let file = if self.flipped() { 7 - index } else { index };
-            let rank = if self.flipped() { index } else { 7 - index };
-            let bottom_rank: u32 = if self.flipped() { 7 } else { 0 };
-            let left_file: u32 = if self.flipped() { 7 } else { 0 };
+            let file = if flipped { 7 - index } else { index };
+            let rank = if flipped { index } else { 7 - index };
+            let bottom_rank: u32 = if flipped { 7 } else { 0 };
+            let left_file: u32 = if flipped { 7 } else { 0 };
 
             let file_label = FILE_LABELS[file as usize];
             let file_width = measure_text(file_label, None, font_size as u16, 1.0).width;
@@ -633,8 +639,14 @@ impl BoardTurnRenderer {
             },
         );
         layout.draw_turning_pieces(game, sprites, animations, angle);
-        // The board's labels stay upright and fade through the edge-on frame.
-        layout.draw_coordinates(angle.cos().abs());
+        // The board's labels stay upright and fade through the edge-on frame,
+        // switching to the destination orientation once past 90 degrees.
+        let visible_flipped = if angle < std::f32::consts::FRAC_PI_2 {
+            layout.flipped()
+        } else {
+            !layout.flipped()
+        };
+        layout.draw_coordinates_oriented(angle.cos().abs(), visible_flipped);
     }
 }
 
@@ -707,6 +719,27 @@ mod tests {
                 let square = Square::from_coords(File::new(file), Rank::new(rank));
                 let rotated = layout.rotated_center(square, 0.0);
                 assert!((rotated - layout.center(square)).length() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn turn_from_either_orientation_starts_at_its_own_side() {
+        let white = BoardLayout::new_oriented(900.0, 760.0, false);
+        let black = BoardLayout::new_oriented(900.0, 760.0, true);
+        for (start, end) in [(&white, &black), (&black, &white)] {
+            for rank in 0..8 {
+                for file in 0..8 {
+                    let square = Square::from_coords(File::new(file), Rank::new(rank));
+                    assert!(
+                        (start.rotated_center(square, 0.0) - start.center(square)).length() < 1e-6
+                    );
+                    let rotated = start.rotated_center(square, std::f32::consts::PI);
+                    assert!(
+                        (rotated - end.center(square)).length() < 1e-3,
+                        "{square} does not land on the opposite orientation",
+                    );
+                }
             }
         }
     }
