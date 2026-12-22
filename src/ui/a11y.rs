@@ -675,13 +675,18 @@ fn mode_name(mode: u8) -> &'static str {
 
 /// True while the move-list nav buttons can step history safely.
 fn nav_history_enabled(snapshot: &Snapshot) -> bool {
-    snapshot.mode != MODE_PUZZLE
-        || matches!(snapshot.puzzle_status, PUZZLE_SOLVED | PUZZLE_SOLUTION)
+    match snapshot.mode {
+        MODE_EDITOR => false,
+        MODE_PUZZLE => matches!(snapshot.puzzle_status, PUZZLE_SOLVED | PUZZLE_SOLUTION),
+        _ => true,
+    }
 }
 
 fn hint_text(snapshot: &Snapshot) -> String {
     let step = if snapshot.mode == MODE_PUZZLE {
         "Use Get a hint, View the solution or Next puzzle."
+    } else if snapshot.mode == MODE_EDITOR {
+        "C clears the board, S restores the starting position, T switches the side to move, and Enter plays."
     } else if snapshot.mode == MODE_ANALYSIS {
         "Left or Right or comma or period steps moves. Home and End jump."
     } else {
@@ -1004,5 +1009,18 @@ mod tests {
         let solved = build_tree(&snapshot);
         assert!(node(&solved, NAV_BASE).supports_action(Action::Click));
         assert!(node(&solved, NAV_BASE + 4).supports_action(Action::Click));
+    }
+
+    #[test]
+    fn editor_tree_disables_history_nav_and_explains_editor_keys() {
+        let snapshot = Snapshot::board(&Game::new(), &InputState::new(), MODE_EDITOR);
+        let tree = build_tree(&snapshot);
+        for id in NAV_BASE..NAV_BASE + 4 {
+            assert!(!node(&tree, id).supports_action(Action::Click), "{id}");
+        }
+        assert!(node(&tree, NAV_BASE + 4).supports_action(Action::Click));
+        let hint = node(&tree, HINT).value().unwrap();
+        assert!(hint.contains("C clears the board"));
+        assert!(!hint.contains("steps moves"));
     }
 }

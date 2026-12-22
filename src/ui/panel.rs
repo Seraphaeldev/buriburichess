@@ -145,38 +145,48 @@ fn scale() -> f32 {
     theme::text_scale()
 }
 
-fn bottom_height() -> f32 {
-    (CARD_HEIGHT + CARD_GAP + NAV_HEIGHT + 6.0) * scale()
+fn bottom_height(scale: f32) -> f32 {
+    (CARD_HEIGHT + CARD_GAP + NAV_HEIGHT + 6.0) * scale
 }
 
-fn list_rect(layout: &BoardLayout) -> Rect {
-    let panel = layout.panel_rect();
+fn list_rect_for(panel: Rect, scale: f32) -> Rect {
     Rect::new(
         panel.x,
         panel.y,
         panel.w,
-        (panel.h - bottom_height()).max(48.0),
+        (panel.h - bottom_height(scale)).max(0.0),
     )
+}
+
+fn nav_height(panel_h: f32, scale: f32) -> f32 {
+    (NAV_HEIGHT * scale).min(panel_h)
+}
+
+fn card_rect_for(panel: Rect, scale: f32) -> Rect {
+    let bottom = bottom_height(scale).min(panel.h);
+    Rect::new(
+        panel.x,
+        panel.y + panel.h - bottom,
+        panel.w,
+        (bottom - nav_height(panel.h, scale)).max(0.0),
+    )
+}
+
+fn nav_rect_for(panel: Rect, scale: f32) -> Rect {
+    let h = nav_height(panel.h, scale);
+    Rect::new(panel.x, panel.y + panel.h - h, panel.w, h)
+}
+
+fn list_rect(layout: &BoardLayout) -> Rect {
+    list_rect_for(layout.panel_rect(), scale())
 }
 
 fn card_rect(layout: &BoardLayout) -> Rect {
-    let panel = layout.panel_rect();
-    Rect::new(
-        panel.x,
-        panel.y + panel.h - bottom_height(),
-        panel.w,
-        CARD_HEIGHT * scale(),
-    )
+    card_rect_for(layout.panel_rect(), scale())
 }
 
 fn nav_rect(layout: &BoardLayout) -> Rect {
-    let panel = layout.panel_rect();
-    Rect::new(
-        panel.x,
-        panel.y + panel.h - NAV_HEIGHT * scale(),
-        panel.w,
-        NAV_HEIGHT * scale(),
-    )
+    nav_rect_for(layout.panel_rect(), scale())
 }
 
 fn columns(rect: Rect, scale: f32) -> (f32, f32, f32) {
@@ -196,16 +206,25 @@ fn starts_with_black(game: &Game) -> bool {
 }
 
 fn move_row_count(game: &Game) -> usize {
-    (game.ply_count() - 1).div_ceil(2)
+    let moves = game.ply_count().saturating_sub(1);
+    if moves == 0 {
+        return 0;
+    }
+    if starts_with_black(game) {
+        // Row 0 holds only Black's first move, with an empty White cell.
+        1 + (moves - 1).div_ceil(2)
+    } else {
+        moves.div_ceil(2)
+    }
 }
 
 fn row_plies(game: &Game, row: usize) -> (Option<usize>, Option<usize>) {
     let total = game.ply_count();
     if starts_with_black(game) {
         let black = row * 2 + 1;
-        let white = black + 1;
+        let white = (row > 0).then_some(row * 2);
         (
-            Some(white).filter(|ply| *ply < total),
+            white.filter(|ply| *ply < total),
             Some(black).filter(|ply| *ply < total),
         )
     } else {
@@ -249,8 +268,11 @@ pub fn draw(
 }
 
 fn draw_move_list(game: &Game, rect: Rect, sprites: &PieceSprites, mode: Mode, scale: f32) {
-    let (num_x, white_x, black_x) = columns(rect, scale);
     let header_h = HEADER_HEIGHT * scale;
+    if rect.h <= header_h {
+        return;
+    }
+    let (num_x, white_x, black_x) = columns(rect, scale);
     let row_h = row_height(scale);
     let text_size = 12.5 * scale;
     let (skipped, row_count) = scroll_window(game, rect, scale);
@@ -310,7 +332,11 @@ fn draw_move_list(game: &Game, rect: Rect, sprites: &PieceSprites, mode: Mode, s
 
         let baseline = y + row_h * 0.74;
         let mut number = StackText::new();
-        let _ = write!(number, "{}.", row + 1);
+        if starts_with_black(game) && row == 0 {
+            let _ = write!(number, "1...");
+        } else {
+            let _ = write!(number, "{}.", row + 1);
+        }
         text::draw(number.as_str(), num_x, baseline, 11.0 * scale, theme::MUTED);
 
         if let Some(ply) = white_ply
@@ -488,7 +514,9 @@ fn draw_prompt(
             counter_size,
             theme::MUTED,
         );
-        draw_puzzle_buttons(rect, scale, view);
+        if rect.h >= 42.0 * scale {
+            draw_puzzle_buttons(rect, scale, view);
+        }
     } else {
         let hint = if mode == Mode::Analysis {
             "Left/Right or ,/. step  -  Home/End jump"
@@ -687,7 +715,7 @@ pub fn handle_click(
 
     let list = list_rect(layout);
     let header_h = HEADER_HEIGHT * scale;
-    if list.contains(point) && point.y >= list.y + header_h {
+    if list.h > header_h && list.contains(point) && point.y >= list.y + header_h {
         if mode == Mode::Puzzle && !puzzle.is_some_and(PuzzleView::nav_enabled) {
             return None;
         }
@@ -709,7 +737,7 @@ pub fn handle_click(
     }
 
     let card = card_rect(layout);
-    if card.contains(point) {
+    if card.h >= 42.0 * scale && card.contains(point) {
         let view = puzzle.filter(|_| mode == Mode::Puzzle)?;
         let enabled = puzzle_buttons_enabled(view);
         return puzzle_button_rects(card, scale)
@@ -764,13 +792,35 @@ mod tests {
         let mut black_first = Game::from_fen("7k/6pp/p7/8/8/8/5PPP/3R2K1 b - - 0 1").unwrap();
         black_first.try_play_uci("a6a5").unwrap();
         black_first.try_play_uci("d1d8").unwrap();
-        assert_eq!(move_row_count(&black_first), 1);
-        assert_eq!(row_plies(&black_first, 0), (Some(2), Some(1)));
+        assert_eq!(move_row_count(&black_first), 2);
+        assert_eq!(row_plies(&black_first, 0), (None, Some(1)));
+        assert_eq!(row_plies(&black_first, 1), (Some(2), None));
 
         let mut white_first = Game::new();
         white_first.try_play_uci("e2e4").unwrap();
         white_first.try_play_uci("e7e5").unwrap();
         assert_eq!(move_row_count(&white_first), 1);
         assert_eq!(row_plies(&white_first, 0), (Some(1), Some(2)));
+    }
+
+    #[test]
+    fn panel_regions_never_overlap_when_compact() {
+        for panel_h in [60.0, 102.4, 186.0, 400.0] {
+            for scale in [0.8, 1.0, 1.5] {
+                let panel = Rect::new(100.0, 50.0, 240.0, panel_h);
+                let list = list_rect_for(panel, scale);
+                let card = card_rect_for(panel, scale);
+                let nav = nav_rect_for(panel, scale);
+                assert!(
+                    list.y + list.h <= card.y + 0.01,
+                    "h={panel_h} scale={scale}"
+                );
+                assert!(card.y + card.h <= nav.y + 0.01, "h={panel_h} scale={scale}");
+                assert!(
+                    nav.y + nav.h <= panel.y + panel.h + 0.01,
+                    "h={panel_h} scale={scale}"
+                );
+            }
+        }
     }
 }

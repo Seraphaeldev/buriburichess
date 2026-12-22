@@ -180,11 +180,17 @@ impl InputState {
         if is_key_pressed(KeyCode::Down) {
             self.move_focus(0, -1);
         }
+        let mut wrong = false;
+        let mut keyboard_handled = false;
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
-            return self.on_activate(game, layout, animations, now, filter);
+            let before_ply = game.ply_count();
+            let before_promotion = self.pending_promotion.is_some();
+            wrong = self.on_activate(game, layout, animations, now, filter);
+            keyboard_handled = game.ply_count() != before_ply
+                || (!before_promotion && self.pending_promotion.is_some());
         }
 
-        if is_mouse_button_pressed(MouseButton::Left) {
+        if !keyboard_handled && is_mouse_button_pressed(MouseButton::Left) {
             self.keyboard_focus = false;
             self.on_press(game, self.hovered, self.pointer);
         }
@@ -197,9 +203,12 @@ impl InputState {
             self.drag = DragState::Dragging { from };
         }
 
-        let mut wrong = false;
         if is_mouse_button_released(MouseButton::Left) {
-            wrong = self.on_release(game, layout, animations, self.hovered, now, filter);
+            if keyboard_handled {
+                self.drag = DragState::Idle;
+            } else {
+                wrong |= self.on_release(game, layout, animations, self.hovered, now, filter);
+            }
         }
 
         if game.is_game_over() {
