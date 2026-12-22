@@ -43,8 +43,9 @@ impl fmt::Write for StackText {
     }
 }
 
-/// Draws the analysis sidebar: a SAN move list with the current ply highlighted.
-pub fn draw(game: &Game, layout: &BoardLayout) {
+/// Draws the always-visible move list beside the board, with the current ply
+/// highlighted. `arrows_navigate` reflects whether Left/Right step history.
+pub fn draw(game: &Game, layout: &BoardLayout, arrows_navigate: bool) {
     let scale = theme::text_scale();
     let width = analysis_sidebar_width();
     let x = layout.origin().x + layout.square() * 8.0 + 14.0 * scale;
@@ -56,25 +57,36 @@ pub fn draw(game: &Game, layout: &BoardLayout) {
 
     let title_size = 17.0 * scale;
     draw_text(
-        "Analysis",
+        "Move list",
         x + 12.0 * scale,
         y + 24.0 * scale,
         title_size,
         theme::TEXT,
     );
-    let help = "Left/Right or ,/. step; Home/End jump";
+    let step_help = if arrows_navigate {
+        "Left/Right or ,/. step"
+    } else {
+        ",/. step"
+    };
     draw_text(
-        help,
+        step_help,
         x + 12.0 * scale,
-        y + 46.0 * scale,
+        y + 44.0 * scale,
+        10.5 * scale,
+        theme::MUTED,
+    );
+    draw_text(
+        "Home/End jump",
+        x + 12.0 * scale,
+        y + 58.0 * scale,
         10.5 * scale,
         theme::MUTED,
     );
 
     let row_height = 21.0 * scale;
     let text_size = 14.0 * scale;
-    let list_top = y + 66.0 * scale;
-    let max_rows = ((height - 76.0 * scale) / row_height).max(1.0) as usize;
+    let list_top = y + 78.0 * scale;
+    let max_rows = ((height - 88.0 * scale) / row_height).max(1.0) as usize;
     let row_count = (game.ply_count() - 1).div_ceil(2);
     let skipped = row_count.saturating_sub(max_rows);
 

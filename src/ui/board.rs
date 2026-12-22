@@ -61,7 +61,8 @@ pub struct BoardLayout {
 }
 
 impl BoardLayout {
-    /// Computes a centered board with an explicit orientation.
+    /// Computes a centered board with an explicit orientation (used by tests).
+    #[cfg(test)]
     pub fn new_oriented(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
         Self::new_with_space(
             screen_width,
@@ -72,8 +73,8 @@ impl BoardLayout {
         )
     }
 
-    /// Computes a board with room for the analysis move list on the right.
-    pub fn new_analysis(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
+    /// Computes a board with room for the always-visible move list on the right.
+    pub fn new_with_sidebar(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
         Self::new_with_space(
             screen_width,
             screen_height,
