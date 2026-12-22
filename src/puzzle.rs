@@ -307,8 +307,11 @@ impl PuzzleRunner {
                 self.message_at = now;
                 return Ok(());
             }
-            // Already revealed: leave the completed position untouched.
-            Status::Solution => return Ok(()),
+            // Already revealed: restore the solution position without replaying.
+            Status::Solution => {
+                game.go_end();
+                return Ok(());
+            }
             Status::YourTurn => {}
         }
         while let Some(uci) = self.expected_uci() {
@@ -480,6 +483,24 @@ mod tests {
         runner
             .show_solution(&mut game, 1.3)
             .expect("repeated reveal is harmless");
+        assert_eq!(game.ply(), 2);
+        assert!(game.is_checkmate());
+    }
+
+    #[test]
+    fn repeated_solution_reveal_restores_the_solution_position() {
+        let mut runner = PuzzleRunner::new(0);
+        let mut game = Game::new();
+        runner.start(&mut game, 1.0).expect("puzzle starts");
+        runner
+            .show_solution(&mut game, 1.2)
+            .expect("reveal solution");
+        assert_eq!(game.ply(), 2);
+        game.go_start();
+        assert_eq!(game.ply(), 0);
+        runner
+            .show_solution(&mut game, 1.3)
+            .expect("repeated reveal returns to the solution");
         assert_eq!(game.ply(), 2);
         assert!(game.is_checkmate());
     }

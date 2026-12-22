@@ -183,11 +183,11 @@ impl InputState {
         let mut wrong = false;
         let mut keyboard_handled = false;
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
-            let before_ply = game.ply_count();
+            let before_ply = game.ply();
             let before_promotion = self.pending_promotion.is_some();
             wrong = self.on_activate(game, layout, animations, now, filter);
-            keyboard_handled = game.ply_count() != before_ply
-                || (!before_promotion && self.pending_promotion.is_some());
+            keyboard_handled =
+                game.ply() != before_ply || (!before_promotion && self.pending_promotion.is_some());
         }
 
         if !keyboard_handled && is_mouse_button_pressed(MouseButton::Left) {
@@ -688,6 +688,37 @@ mod tests {
             input.pending_promotion.map(|pending| pending.to),
             Some(Square::E8)
         );
+    }
+
+    #[test]
+    fn replacing_a_move_after_go_back_advances_the_current_ply() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E2,
+            Square::E4,
+            1.0,
+            &mut |_, _, _, _| CommitOutcome::Allow,
+        );
+        game.go_back();
+        let before_ply = game.ply();
+        let before_count = game.ply_count();
+        input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::D2,
+            Square::D4,
+            1.0,
+            &mut |_, _, _, _| CommitOutcome::Allow,
+        );
+        assert_eq!(game.ply_count(), before_count);
+        assert_eq!(game.ply(), before_ply + 1);
     }
 
     #[test]

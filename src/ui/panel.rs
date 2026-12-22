@@ -244,7 +244,7 @@ fn row_plies(game: &Game, row: usize) -> (Option<usize>, Option<usize>) {
 /// Scroll window for the move list, anchored to the latest rows.
 fn scroll_window(game: &Game, rect: Rect, scale: f32) -> (usize, usize) {
     let header = HEADER_HEIGHT * scale;
-    let max_rows = ((rect.h - header) / row_height(scale)).max(1.0) as usize;
+    let max_rows = ((rect.h - header) / row_height(scale)).max(0.0) as usize;
     let row_count = move_row_count(game);
     (row_count.saturating_sub(max_rows), row_count)
 }
@@ -417,6 +417,12 @@ fn draw_san(san: &str, color: Color, x: f32, baseline: f32, size: f32, sprites: 
     }
 }
 
+/// True when the prompt card has room for its icon, heading, subtitle and
+/// puzzle counter without spilling into the navigation bar.
+fn prompt_header_fits(card_h: f32, scale: f32) -> bool {
+    card_h >= CARD_HINT_MIN_HEIGHT * scale
+}
+
 fn draw_prompt(
     rect: Rect,
     game: &Game,
@@ -428,100 +434,105 @@ fn draw_prompt(
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, theme::CARD);
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0, theme::BORDER);
 
-    let icon = 28.0 * scale;
-    let icon_x = rect.x + 12.0 * scale;
-    let icon_y = rect.y + 14.0 * scale;
-    let king_color = puzzle.map_or(game.turn(), |view| view.solver);
-    draw_texture_ex(
-        sprites.get(Piece {
-            color: king_color,
-            role: Role::King,
-        }),
-        icon_x,
-        icon_y,
-        WHITE,
-        DrawTextureParams {
-            dest_size: Some(Vec2::splat(icon)),
-            ..Default::default()
-        },
-    );
+    if prompt_header_fits(rect.h, scale) {
+        let icon = 28.0 * scale;
+        let icon_x = rect.x + 12.0 * scale;
+        let icon_y = rect.y + 14.0 * scale;
+        let king_color = puzzle.map_or(game.turn(), |view| view.solver);
+        draw_texture_ex(
+            sprites.get(Piece {
+                color: king_color,
+                role: Role::King,
+            }),
+            icon_x,
+            icon_y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(Vec2::splat(icon)),
+                ..Default::default()
+            },
+        );
 
-    let text_x = icon_x + icon + 10.0 * scale;
-    let heading_size = 15.0 * scale;
-    let sub_size = 11.5 * scale;
-    let heading = if let Some(view) = puzzle {
-        match view.status {
-            Status::Solved => "Solved",
-            Status::Solution => "Solution",
-            Status::WrongMove => "Try again",
-            Status::YourTurn | Status::AwaitingReply => "Your turn",
-        }
-    } else if game.is_checkmate() {
-        "Checkmate"
-    } else if game.is_game_over() {
-        "Game over"
-    } else {
-        "Your turn"
-    };
-    let heading_color = match puzzle.map(|view| view.message) {
-        Some("Try again") => theme::REJECT,
-        Some("Checkmate!" | "Correct!") => theme::SUCCESS,
-        _ => match puzzle.map(|view| view.status) {
-            Some(Status::Solved) => theme::SUCCESS,
-            _ => theme::TEXT,
-        },
-    };
-    text::draw(
-        heading,
-        text_x,
-        rect.y + 25.0 * scale,
-        heading_size,
-        heading_color,
-    );
-
-    let subtitle = match puzzle {
-        Some(view) if !view.message.is_empty() => view.message.to_string(),
-        Some(view) => match view.status {
-            Status::Solved => "All moves found.".to_string(),
-            Status::Solution => "Solution shown.".to_string(),
-            Status::WrongMove => "Try again".to_string(),
-            Status::YourTurn | Status::AwaitingReply => {
-                let side = if view.solver == Color::White {
-                    "white"
-                } else {
-                    "black"
-                };
-                format!("Find the best move for {side}")
+        let text_x = icon_x + icon + 10.0 * scale;
+        let heading_size = 15.0 * scale;
+        let sub_size = 11.5 * scale;
+        let heading = if let Some(view) = puzzle {
+            match view.status {
+                Status::Solved => "Solved",
+                Status::Solution => "Solution",
+                Status::WrongMove => "Try again",
+                Status::YourTurn | Status::AwaitingReply => "Your turn",
             }
-        },
-        None => match game.turn() {
-            Color::White => "Find the best move for white".to_string(),
-            Color::Black => "Find the best move for black".to_string(),
-        },
-    };
-    text::draw(
-        &subtitle,
-        text_x,
-        rect.y + 42.0 * scale,
-        sub_size,
-        theme::MUTED,
-    );
-
-    if let Some(view) = puzzle {
-        let counter = format!("Puzzle {} / {}", view.index + 1, view.count);
-        let counter_size = 10.5 * scale;
-        let counter_width = text::measure(&counter, counter_size);
+        } else if game.is_checkmate() {
+            "Checkmate"
+        } else if game.is_game_over() {
+            "Game over"
+        } else {
+            "Your turn"
+        };
+        let heading_color = match puzzle.map(|view| view.message) {
+            Some("Try again") => theme::REJECT,
+            Some("Checkmate!" | "Correct!") => theme::SUCCESS,
+            _ => match puzzle.map(|view| view.status) {
+                Some(Status::Solved) => theme::SUCCESS,
+                _ => theme::TEXT,
+            },
+        };
         text::draw(
-            &counter,
-            rect.x + rect.w - counter_width - 10.0 * scale,
-            rect.y + 24.0 * scale,
-            counter_size,
+            heading,
+            text_x,
+            rect.y + 25.0 * scale,
+            heading_size,
+            heading_color,
+        );
+
+        let subtitle = match puzzle {
+            Some(view) if !view.message.is_empty() => view.message.to_string(),
+            Some(view) => match view.status {
+                Status::Solved => "All moves found.".to_string(),
+                Status::Solution => "Solution shown.".to_string(),
+                Status::WrongMove => "Try again".to_string(),
+                Status::YourTurn | Status::AwaitingReply => {
+                    let side = if view.solver == Color::White {
+                        "white"
+                    } else {
+                        "black"
+                    };
+                    format!("Find the best move for {side}")
+                }
+            },
+            None => match game.turn() {
+                Color::White => "Find the best move for white".to_string(),
+                Color::Black => "Find the best move for black".to_string(),
+            },
+        };
+        text::draw(
+            &subtitle,
+            text_x,
+            rect.y + 42.0 * scale,
+            sub_size,
             theme::MUTED,
         );
+
+        if let Some(view) = puzzle {
+            let counter = format!("Puzzle {} / {}", view.index + 1, view.count);
+            let counter_size = 10.5 * scale;
+            let counter_width = text::measure(&counter, counter_size);
+            text::draw(
+                &counter,
+                rect.x + rect.w - counter_width - 10.0 * scale,
+                rect.y + 24.0 * scale,
+                counter_size,
+                theme::MUTED,
+            );
+        }
+    }
+
+    if let Some(view) = puzzle {
         if rect.h >= PUZZLE_BUTTONS_MIN_HEIGHT * scale {
             draw_puzzle_buttons(rect, scale, view);
         }
-    } else if rect.h >= CARD_HINT_MIN_HEIGHT * scale {
+    } else if prompt_header_fits(rect.h, scale) {
         let hint = if mode == Mode::Analysis {
             "Left/Right or ,/. step  -  Home/End jump"
         } else {
@@ -930,6 +941,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn short_panels_show_no_move_rows_or_prompt_content() {
+        let scale = 0.8;
+        let panel = Rect::new(100.0, 50.0, 240.0, 60.0);
+        let card = card_rect_for(panel, 1.0);
+        assert!(!prompt_header_fits(card.h, 1.0));
+
+        let mut game = Game::new();
+        game.try_play_uci("e2e4").unwrap();
+        let list = Rect::new(panel.x, panel.y, panel.w, 28.6);
+        let (skipped, row_count) = scroll_window(&game, list, scale);
+        assert_eq!(skipped, row_count);
+        assert_eq!(row_count, 1);
     }
 
     #[test]

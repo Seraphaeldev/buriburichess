@@ -85,9 +85,39 @@ impl BoardLayout {
     /// board and panel together as one block.
     pub fn new_with_panel(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
         let scale = theme::text_scale();
-        let panel = panel_width();
-        let gap = panel_gap();
-        let available_width = (screen_width - 2.0 * BOARD_MARGIN * scale - panel - gap).max(8.0);
+        Self::with_panel(
+            screen_width,
+            screen_height,
+            flipped,
+            scale,
+            (PANEL_WIDTH * scale).min(340.0),
+            PANEL_GAP * scale,
+        )
+    }
+
+    /// Pure side-by-side layout calculation, including a compact fallback when
+    /// the window is too narrow to fit the board and panel together.
+    fn with_panel(
+        screen_width: f32,
+        screen_height: f32,
+        flipped: bool,
+        scale: f32,
+        panel: f32,
+        gap: f32,
+    ) -> Self {
+        let margins = 2.0 * BOARD_MARGIN * scale + gap + panel;
+        // Keep at least 24px per square; below that show a centered full-width
+        // board rather than pushing the board off the left edge.
+        if screen_width < margins + 8.0 * 24.0 * scale {
+            return Self::with_space(
+                screen_width,
+                screen_height,
+                flipped,
+                0.0,
+                BOARD_BOTTOM_SPACE * scale,
+            );
+        }
+        let available_width = screen_width - margins;
         let available_height =
             (screen_height - BOARD_TOP_SPACE * scale - BOARD_BOTTOM_SPACE * scale).max(8.0);
         let square = available_width.min(available_height) / 8.0;
@@ -125,6 +155,22 @@ impl BoardLayout {
     }
 
     fn new_with_space(
+        screen_width: f32,
+        screen_height: f32,
+        flipped: bool,
+        sidebar_width: f32,
+        bottom_space: f32,
+    ) -> Self {
+        Self::with_space(
+            screen_width,
+            screen_height,
+            flipped,
+            sidebar_width,
+            bottom_space,
+        )
+    }
+
+    fn with_space(
         screen_width: f32,
         screen_height: f32,
         flipped: bool,
@@ -731,6 +777,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn narrow_window_keeps_the_board_inside_the_viewport() {
+        let scale = 0.8;
+        let panel = (PANEL_WIDTH * scale).min(340.0);
+        let gap = PANEL_GAP * scale;
+        let layout = BoardLayout::with_panel(240.0, 500.0, false, scale, panel, gap);
+        assert!(layout.origin().x >= 0.0);
+        assert!(layout.origin().x + 8.0 * layout.square <= 240.0);
+        assert!(layout.square >= 24.0 * scale);
+
+        // A size where the side-by-side layout fits keeps its centered group.
+        let wide = BoardLayout::with_panel(900.0, 760.0, false, 1.0, PANEL_WIDTH, PANEL_GAP);
+        assert!(wide.origin().x >= 0.0);
+        assert!(wide.origin().x + 8.0 * wide.square + PANEL_GAP + PANEL_WIDTH <= 900.0);
     }
 
     #[test]

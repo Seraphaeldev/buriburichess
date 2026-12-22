@@ -36,6 +36,16 @@ const NAV_BASE: u64 = 300;
 const PUZZLE_BASE: u64 = 310;
 const MENU_BASE: u64 = 320;
 
+/// Combines a snapshot generation with a local node number so actions resolved
+/// from an older tree can be rejected when they reach the action handler.
+fn tagged_id(epoch: u64, local: u64) -> NodeId {
+    NodeId(((epoch & 0xFFFF_FFFF) << 32) | local)
+}
+
+fn local_id(node: u64) -> u64 {
+    node & 0xFFFF_FFFF
+}
+
 const SCREEN_SPLASH: u8 = 0;
 const SCREEN_TITLE: u8 = 1;
 const SCREEN_GAME: u8 = 2;
@@ -407,14 +417,15 @@ impl ActionHandler for Actions {
     fn do_action(&mut self, request: ActionRequest) {
         // Focus is published through `TreeUpdate::focus`, which is driven by
         // game state. Nodes only advertise Click, the one action we handle.
-        if request.action != Action::Click {
-            return;
-        }
-        if let Some(command) = action_to_command(request.target_node.0) {
-            if let Ok(mut shared) = self.shared.lock() {
-                let epoch = shared.epoch;
-                shared.commands.push((epoch, command));
-            }
+        let accepted = if let Ok(mut shared) = self.shared.lock()
+            && let Some((epoch, command)) = command_for_request(&shared, request)
+        {
+            shared.commands.push((epoch, command));
+            true
+        } else {
+            false
+        };
+        if accepted {
             // The main loop blocks when idle, so wake it for this action.
             // miniquad's schedule_update sends over a thread-safe channel.
             schedule_update();
@@ -422,9 +433,20 @@ impl ActionHandler for Actions {
     }
 }
 
+/// Returns a command only when the click targets the currently published tree.
+fn command_for_request(shared: &Shared, request: ActionRequest) -> Option<(u64, Command)> {
+    if request.action != Action::Click
+        || (request.target_node.0 >> 32) != (shared.epoch & 0xFFFF_FFFF)
+    {
+        return None;
+    }
+    Some((shared.epoch, action_to_command(request.target_node.0)?))
+}
+
 /// Maps a tree node to the game command it represents. Pure so it can be
 /// tested without a window.
 fn action_to_command(node: u64) -> Option<Command> {
+    let node = local_id(node);
     match node {
         PROMPT => Some(Command::Dismiss),
         RESTART => Some(Command::Restart),
@@ -465,21 +487,22 @@ impl DeactivationHandler for Deactivate {
 
 /// Builds a complete tree for one snapshot.
 fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
+    let id = |local: u64| tagged_id(snapshot.epoch, local);
     let mut nodes: Vec<(NodeId, Node)> = Vec::with_capacity(80);
     let mut root = Node::new(Role::Window);
     root.set_label("buriburichess");
 
-    let mut focus = NodeId(ROOT);
+    let mut focus = id(ROOT);
     if snapshot.screen == SCREEN_GAME {
         let mut status = Node::new(Role::Status);
         status.set_label(status_text(snapshot));
-        root.push_child(NodeId(STATUS));
-        nodes.push((NodeId(STATUS), status));
+        root.push_child(id(STATUS));
+        nodes.push((id(STATUS), status));
 
         let mut hint = Node::new(Role::Label);
         hint.set_value(hint_text(snapshot));
-        root.push_child(NodeId(HINT));
-        nodes.push((NodeId(HINT), hint));
+        root.push_child(id(HINT));
+        nodes.push((id(HINT), hint));
 
         let mut grid = Node::new(Role::Group);
         grid.set_label("Chess board");
@@ -500,16 +523,16 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                 if snapshot.promotion.is_none() {
                     square.add_action(Action::Click);
                 }
-                let id = NodeId(SQUARE_BASE + index as u64);
-                grid.push_child(id);
-                nodes.push((id, square));
+                let square_id = id(SQUARE_BASE + index as u64);
+                grid.push_child(square_id);
+                nodes.push((square_id, square));
                 if snapshot.focus == Some(index) {
-                    focus = id;
+                    focus = square_id;
                 }
             }
         }
-        root.push_child(NodeId(GRID));
-        nodes.push((NodeId(GRID), grid));
+        root.push_child(id(GRID));
+        nodes.push((id(GRID), grid));
 
         if let Some((_to, color)) = snapshot.promotion {
             let mut group = Node::new(Role::Group);
@@ -518,18 +541,18 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                 let mut choice = Node::new(Role::Button);
                 choice.set_label(format!("{name} ({})", index + 1));
                 choice.add_action(Action::Click);
-                let id = NodeId(PROMOTION_BASE + index as u64);
-                group.push_child(id);
-                nodes.push((id, choice));
+                let choice_id = id(PROMOTION_BASE + index as u64);
+                group.push_child(choice_id);
+                nodes.push((choice_id, choice));
             }
             let mut cancel = Node::new(Role::Button);
             cancel.set_label("Cancel promotion (Esc)");
             cancel.add_action(Action::Click);
-            group.push_child(NodeId(PROMOTION_CANCEL));
-            nodes.push((NodeId(PROMOTION_CANCEL), cancel));
-            root.push_child(NodeId(PROMOTION_GROUP));
-            nodes.push((NodeId(PROMOTION_GROUP), group));
-            focus = NodeId(PROMOTION_BASE);
+            group.push_child(id(PROMOTION_CANCEL));
+            nodes.push((id(PROMOTION_CANCEL), cancel));
+            root.push_child(id(PROMOTION_GROUP));
+            nodes.push((id(PROMOTION_GROUP), group));
+            focus = id(PROMOTION_BASE);
         }
 
         let nav_labels = [
@@ -554,12 +577,12 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
             if nav_enabled[index] {
                 button.add_action(Action::Click);
             }
-            let id = NodeId(NAV_BASE + index as u64);
-            nav_group.push_child(id);
-            nodes.push((id, button));
+            let button_id = id(NAV_BASE + index as u64);
+            nav_group.push_child(button_id);
+            nodes.push((button_id, button));
         }
-        root.push_child(NodeId(NAV_GROUP));
-        nodes.push((NodeId(NAV_GROUP), nav_group));
+        root.push_child(id(NAV_GROUP));
+        nodes.push((id(NAV_GROUP), nav_group));
 
         if snapshot.mode == MODE_PUZZLE {
             let puzzle_labels = ["Get a hint", "View the solution", "Next puzzle"];
@@ -576,12 +599,12 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                 if puzzle_enabled[index] {
                     button.add_action(Action::Click);
                 }
-                let id = NodeId(PUZZLE_BASE + index as u64);
-                puzzle_group.push_child(id);
-                nodes.push((id, button));
+                let button_id = id(PUZZLE_BASE + index as u64);
+                puzzle_group.push_child(button_id);
+                nodes.push((button_id, button));
             }
-            root.push_child(NodeId(PUZZLE_GROUP));
-            nodes.push((NodeId(PUZZLE_GROUP), puzzle_group));
+            root.push_child(id(PUZZLE_GROUP));
+            nodes.push((id(PUZZLE_GROUP), puzzle_group));
         }
 
         if snapshot.menu_open {
@@ -594,12 +617,12 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                     choice.set_selected(true);
                 }
                 choice.add_action(Action::Click);
-                let id = NodeId(MENU_BASE + index as u64);
-                menu_group.push_child(id);
-                nodes.push((id, choice));
+                let choice_id = id(MENU_BASE + index as u64);
+                menu_group.push_child(choice_id);
+                nodes.push((choice_id, choice));
             }
-            root.push_child(NodeId(MENU_GROUP));
-            nodes.push((NodeId(MENU_GROUP), menu_group));
+            root.push_child(id(MENU_GROUP));
+            nodes.push((id(MENU_GROUP), menu_group));
         }
 
         let mut restart = Node::new(Role::Button);
@@ -609,8 +632,8 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
             "Restart game (R)"
         });
         restart.add_action(Action::Click);
-        root.push_child(NodeId(RESTART));
-        nodes.push((NodeId(RESTART), restart));
+        root.push_child(id(RESTART));
+        nodes.push((id(RESTART), restart));
     } else {
         let mut prompt = Node::new(Role::Button);
         prompt.set_label(if snapshot.screen == SCREEN_SPLASH {
@@ -619,15 +642,15 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
             "buriburichess. Click or press any key to start a local two-player game."
         });
         prompt.add_action(Action::Click);
-        root.push_child(NodeId(PROMPT));
-        nodes.push((NodeId(PROMPT), prompt));
-        focus = NodeId(PROMPT);
+        root.push_child(id(PROMPT));
+        nodes.push((id(PROMPT), prompt));
+        focus = id(PROMPT);
     }
 
-    nodes.push((NodeId(ROOT), root));
+    nodes.push((id(ROOT), root));
     TreeUpdate {
         nodes,
-        tree: Some(TreeInfo::new(NodeId(ROOT))),
+        tree: Some(TreeInfo::new(id(ROOT))),
         tree_id: TreeId::ROOT,
         focus,
     }
@@ -808,11 +831,11 @@ mod tests {
     use crate::game::Game;
     use crate::ui::input::InputState;
 
-    fn node(tree: &TreeUpdate, id: u64) -> &Node {
+    fn node(tree: &TreeUpdate, local: u64) -> &Node {
         &tree
             .nodes
             .iter()
-            .find(|(node_id, _)| node_id.0 == id)
+            .find(|(node_id, _)| local_id(node_id.0) == local)
             .expect("node exists in tree")
             .1
     }
@@ -834,6 +857,47 @@ mod tests {
             (2, Command::NavFirst),
         ];
         assert_eq!(filter_commands(queued, 2), vec![Command::NavFirst]);
+    }
+
+    #[test]
+    fn action_from_a_superseded_tree_is_rejected_at_delivery() {
+        let shared = Shared {
+            epoch: 2,
+            ..Shared::default()
+        };
+        let request = |node: NodeId| ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        };
+        let old_solution = request(tagged_id(1, PUZZLE_BASE + 1));
+        let current_solution = request(tagged_id(2, PUZZLE_BASE + 1));
+        assert_eq!(command_for_request(&shared, old_solution), None);
+        assert_eq!(
+            command_for_request(&shared, current_solution),
+            Some((2, Command::PuzzleSolution))
+        );
+    }
+
+    #[test]
+    fn tree_ids_encode_the_snapshot_generation() {
+        let mut snapshot = Snapshot::board(&Game::new(), &InputState::new(), MODE_PUZZLE);
+        snapshot.puzzle_status = PUZZLE_YOUR_TURN;
+        snapshot.epoch = 7;
+        let tree = build_tree(&snapshot);
+        let expected_root = tagged_id(7, ROOT);
+        assert_eq!(tree.tree.as_ref().unwrap().root, expected_root);
+        assert_eq!(tree.focus, tagged_id(7, SQUARE_BASE + 4));
+        assert!(tree.nodes.iter().all(|(id, _)| id.0 >> 32 == 7));
+        assert_eq!(
+            action_to_command(tagged_id(7, PUZZLE_BASE + 1).0),
+            Some(Command::PuzzleSolution)
+        );
+        snapshot.epoch = 8;
+        let next = build_tree(&snapshot);
+        assert_ne!(tree.nodes[0].0, next.nodes[0].0);
+        assert_eq!(next.tree.as_ref().unwrap().root, tagged_id(8, ROOT));
     }
 
     #[test]
@@ -906,7 +970,7 @@ mod tests {
         assert_eq!(prompt.role(), Role::Button);
         assert!(prompt.label().unwrap().contains("buriburichess"));
         assert!(prompt.supports_action(Action::Click));
-        assert_eq!(tree.focus.0, PROMPT);
+        assert_eq!(local_id(tree.focus.0), PROMPT);
         assert_eq!(node(&tree, ROOT).children().len(), 1);
     }
 
@@ -941,9 +1005,19 @@ mod tests {
             Some("e4, empty")
         );
         assert_eq!(node(&tree, RESTART).label(), Some("Restart game (R)"));
-        assert!(node(&tree, ROOT).children().contains(&NodeId(RESTART)));
-        assert!(!tree.nodes.iter().any(|(id, _)| id.0 == PROMOTION_GROUP));
-        assert_eq!(tree.focus.0, SQUARE_BASE + 4);
+        assert!(
+            node(&tree, ROOT)
+                .children()
+                .iter()
+                .any(|child| local_id(child.0) == RESTART)
+        );
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(id, _)| local_id(id.0) == PROMOTION_GROUP)
+        );
+        assert_eq!(local_id(tree.focus.0), SQUARE_BASE + 4);
     }
 
     #[test]
@@ -976,7 +1050,7 @@ mod tests {
             node(&tree, PROMOTION_CANCEL).label(),
             Some("Cancel promotion (Esc)")
         );
-        assert_eq!(tree.focus.0, PROMOTION_BASE);
+        assert_eq!(local_id(tree.focus.0), PROMOTION_BASE);
         assert!(
             !node(&tree, SQUARE_BASE + square_index(Square::D8) as u64)
                 .supports_action(Action::Click)
