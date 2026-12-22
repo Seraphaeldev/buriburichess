@@ -50,6 +50,7 @@ impl Snapshot {
 }
 
 /// A local two-player game with move history for analysis navigation.
+#[derive(Clone)]
 pub struct Game {
     history: Vec<Snapshot>,
     cursor: usize,
@@ -225,6 +226,17 @@ impl Game {
     /// Jumps directly to `ply`, clamped to the available history.
     pub fn go_to(&mut self, ply: usize) {
         self.cursor = ply.min(self.history.len() - 1);
+    }
+
+    /// Drops the last move from history, keeping the cursor in range.
+    pub fn truncate_last(&mut self) -> bool {
+        if self.history.len() > 1 {
+            self.history.pop();
+            self.cursor = self.cursor.min(self.history.len() - 1);
+            true
+        } else {
+            false
+        }
     }
 
     /// Attempts to play a move from `from` to `to`, promoting to a queen.

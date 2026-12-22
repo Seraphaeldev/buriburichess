@@ -128,6 +128,11 @@ impl PuzzleRunner {
         self.status
     }
 
+    /// True while history navigation is safe (puzzle finished or revealed).
+    pub fn nav_enabled(&self) -> bool {
+        matches!(self.status, Status::Solved | Status::Solution)
+    }
+
     /// Colour of the side the player solves for: opposite the FEN's side to move.
     pub fn solver_color(&self) -> Color {
         self.puzzle()
@@ -279,6 +284,30 @@ impl PuzzleRunner {
 
     /// Plays every remaining scripted move into `game` to show the solution.
     pub fn show_solution(&mut self, game: &mut Game, now: f64) -> Result<(), String> {
+        match self.status {
+            Status::WrongMove => {
+                game.go_end();
+                game.truncate_last();
+                self.status = Status::YourTurn;
+            }
+            Status::AwaitingReply => {
+                if let Some(uci) = self.puzzle().moves.get(self.cursor + 1).copied() {
+                    game.try_play_uci(uci)?;
+                    self.cursor += 2;
+                } else {
+                    self.cursor += 1;
+                }
+                self.status = Status::YourTurn;
+            }
+            Status::Solved => {
+                self.clear_hint();
+                self.status = Status::Solution;
+                self.message = "Solution";
+                self.message_at = now;
+                return Ok(());
+            }
+            Status::Solution | Status::YourTurn => {}
+        }
         while let Some(uci) = self.expected_uci() {
             game.try_play_uci(uci)?;
             self.cursor += 1;

@@ -59,9 +59,14 @@ impl Mode {
         }
     }
 
-    /// Mode for an accessibility index, clamped to [`ALL_MODES`].
+    /// Mode for an accessibility index (`a11y::MODE_*` order).
     pub fn from_code(code: u8) -> Self {
-        ALL_MODES[(code as usize).min(ALL_MODES.len() - 1)]
+        match code {
+            1 => Mode::Analysis,
+            2 => Mode::Editor,
+            3 => Mode::Puzzle,
+            _ => Mode::Play,
+        }
     }
 }
 
@@ -186,11 +191,46 @@ fn row_height(scale: f32) -> f32 {
     ROW_HEIGHT * scale
 }
 
+fn starts_with_black(game: &Game) -> bool {
+    game.mover_color(1) == Some(Color::Black)
+}
+
+fn move_row_count(game: &Game) -> usize {
+    let total = game.ply_count().saturating_sub(1);
+    if total == 0 {
+        return 0;
+    }
+    if starts_with_black(game) {
+        (total + 1).div_ceil(2)
+    } else {
+        total.div_ceil(2)
+    }
+}
+
+fn row_plies(game: &Game, row: usize) -> (Option<usize>, Option<usize>) {
+    let total = game.ply_count();
+    if starts_with_black(game) {
+        let black = row * 2 + 1;
+        let white = if row == 0 { None } else { Some(row * 2) };
+        (
+            white.filter(|ply| *ply < total),
+            Some(black).filter(|ply| *ply < total),
+        )
+    } else {
+        let white = row * 2 + 1;
+        let black = white + 1;
+        (
+            Some(white).filter(|ply| *ply < total),
+            Some(black).filter(|ply| *ply < total),
+        )
+    }
+}
+
 /// Scroll window for the move list, anchored to the latest rows.
 fn scroll_window(game: &Game, rect: Rect, scale: f32) -> (usize, usize) {
     let header = HEADER_HEIGHT * scale;
     let max_rows = ((rect.h - header) / row_height(scale)).max(1.0) as usize;
-    let row_count = (game.ply_count() - 1).div_ceil(2);
+    let row_count = move_row_count(game);
     (row_count.saturating_sub(max_rows), row_count)
 }
 
@@ -247,8 +287,7 @@ fn draw_move_list(game: &Game, rect: Rect, sprites: &PieceSprites, mode: Mode, s
     );
 
     for row in skipped..row_count {
-        let first_ply = row * 2 + 1;
-        let second_ply = first_ply + 1;
+        let (white_ply, black_ply) = row_plies(game, row);
         let y = rect.y + header_h + (row - skipped) as f32 * row_h;
         let base = if row % 2 == 0 {
             theme::PANEL
@@ -258,7 +297,7 @@ fn draw_move_list(game: &Game, rect: Rect, sprites: &PieceSprites, mode: Mode, s
         draw_rectangle(rect.x + 1.0, y, rect.w - 2.0, row_h, base);
 
         if mode != Mode::Puzzle {
-            if game.ply() == first_ply {
+            if Some(game.ply()) == white_ply {
                 draw_rectangle(
                     white_x - 3.0 * scale,
                     y + 1.0,
@@ -266,7 +305,7 @@ fn draw_move_list(game: &Game, rect: Rect, sprites: &PieceSprites, mode: Mode, s
                     row_h - 2.0,
                     theme::PANEL_ACTIVE,
                 );
-            } else if game.ply() == second_ply {
+            } else if Some(game.ply()) == black_ply {
                 draw_rectangle(
                     black_x - 3.0 * scale,
                     y + 1.0,
@@ -282,8 +321,10 @@ fn draw_move_list(game: &Game, rect: Rect, sprites: &PieceSprites, mode: Mode, s
         let _ = write!(number, "{}.", row + 1);
         text::draw(number.as_str(), num_x, baseline, 11.0 * scale, theme::MUTED);
 
-        if let Some(san) = game.san(first_ply) {
-            let color = game.mover_color(first_ply).unwrap_or(Color::White);
+        if let Some(ply) = white_ply
+            && let Some(san) = game.san(ply)
+        {
+            let color = game.mover_color(ply).unwrap_or(Color::White);
             draw_san(
                 &san.to_string(),
                 color,
@@ -293,8 +334,10 @@ fn draw_move_list(game: &Game, rect: Rect, sprites: &PieceSprites, mode: Mode, s
                 sprites,
             );
         }
-        if let Some(san) = game.san(second_ply) {
-            let color = game.mover_color(second_ply).unwrap_or(Color::Black);
+        if let Some(ply) = black_ply
+            && let Some(san) = game.san(ply)
+        {
+            let color = game.mover_color(ply).unwrap_or(Color::Black);
             draw_san(
                 &san.to_string(),
                 color,
@@ -384,9 +427,16 @@ fn draw_prompt(
     let text_x = icon_x + icon + 10.0 * scale;
     let heading_size = 15.0 * scale;
     let sub_size = 11.5 * scale;
-    let heading = if game.is_checkmate() && mode != Mode::Puzzle {
+    let heading = if let Some(view) = puzzle {
+        match view.status {
+            Status::Solved => "Solved",
+            Status::Solution => "Solution",
+            Status::WrongMove => "Try again",
+            Status::YourTurn | Status::AwaitingReply => "Your turn",
+        }
+    } else if game.is_checkmate() {
         "Checkmate"
-    } else if game.is_game_over() && mode != Mode::Puzzle {
+    } else if game.is_game_over() {
         "Game over"
     } else {
         "Your turn"
@@ -394,7 +444,10 @@ fn draw_prompt(
     let heading_color = match puzzle.map(|view| view.message) {
         Some("Try again") => theme::REJECT,
         Some("Checkmate!" | "Correct!") => theme::SUCCESS,
-        _ => theme::TEXT,
+        _ => match puzzle.map(|view| view.status) {
+            Some(Status::Solved) => theme::SUCCESS,
+            _ => theme::TEXT,
+        },
     };
     text::draw(
         heading,
@@ -406,14 +459,19 @@ fn draw_prompt(
 
     let subtitle = match puzzle {
         Some(view) if !view.message.is_empty() => view.message.to_string(),
-        Some(view) => {
-            let side = if view.solver == Color::White {
-                "white"
-            } else {
-                "black"
-            };
-            format!("Find the best move for {side}")
-        }
+        Some(view) => match view.status {
+            Status::Solved => "All moves found.".to_string(),
+            Status::Solution => "Solution shown.".to_string(),
+            Status::WrongMove => "Try again".to_string(),
+            Status::YourTurn | Status::AwaitingReply => {
+                let side = if view.solver == Color::White {
+                    "white"
+                } else {
+                    "black"
+                };
+                format!("Find the best move for {side}")
+            }
+        },
         None => match game.turn() {
             Color::White => "Find the best move for white".to_string(),
             Color::Black => "Find the best move for black".to_string(),
@@ -441,9 +499,9 @@ fn draw_prompt(
         draw_puzzle_buttons(rect, scale, view);
     } else {
         let hint = if mode == Mode::Analysis {
-            "Left/Right or ,/. step  ·  Home/End jump"
+            "Left/Right or ,/. step  -  Home/End jump"
         } else {
-            ",/. step  ·  Home/End jump"
+            ",/. step  -  Home/End jump"
         };
         text::draw(
             hint,
@@ -638,12 +696,22 @@ pub fn handle_click(
     let list = list_rect(layout);
     let header_h = HEADER_HEIGHT * scale;
     if list.contains(point) && point.y >= list.y + header_h {
+        if mode == Mode::Puzzle && !puzzle.is_some_and(PuzzleView::nav_enabled) {
+            return None;
+        }
         let (skipped, row_count) = scroll_window(game, list, scale);
         let row = skipped + ((point.y - list.y - header_h) / row_height(scale)) as usize;
         if row < row_count {
             let (_, _, black_x) = columns(list, scale);
-            let ply = row * 2 + if point.x >= black_x { 2 } else { 1 };
-            return Some(PanelAction::Jump(ply));
+            let (white_ply, black_ply) = row_plies(game, row);
+            let ply = if point.x >= black_x {
+                black_ply
+            } else {
+                white_ply
+            };
+            if let Some(ply) = ply {
+                return Some(PanelAction::Jump(ply));
+            }
         }
         return None;
     }

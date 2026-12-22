@@ -290,7 +290,29 @@ impl BoardLayout {
         {
             self.draw_highlight(square, theme::HOVER);
         }
-        if let Some(square) = view.focus.or(view.hint) {
+        if let Some(square) = view.hint {
+            let center = self.center(square);
+            let rect = Rect::new(
+                center.x - self.square * 0.5,
+                center.y - self.square * 0.5,
+                self.square,
+                self.square,
+            );
+            draw_rectangle(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                Color {
+                    a: 0.28,
+                    ..theme::FOCUS
+                },
+            );
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 3.0 * scale, theme::FOCUS);
+        }
+        if let Some(square) = view.focus
+            && view.hint != Some(square)
+        {
             let center = self.center(square);
             draw_rectangle_lines(
                 center.x - self.square * 0.5,
