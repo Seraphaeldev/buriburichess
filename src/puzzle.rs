@@ -300,13 +300,16 @@ impl PuzzleRunner {
                 self.status = Status::YourTurn;
             }
             Status::Solved => {
+                game.go_end();
                 self.clear_hint();
                 self.status = Status::Solution;
                 self.message = "Solution";
                 self.message_at = now;
                 return Ok(());
             }
-            Status::Solution | Status::YourTurn => {}
+            // Already revealed: leave the completed position untouched.
+            Status::Solution => return Ok(()),
+            Status::YourTurn => {}
         }
         while let Some(uci) = self.expected_uci() {
             game.try_play_uci(uci)?;
@@ -441,5 +444,59 @@ mod tests {
         next.start(&mut game, 3.0).expect("next puzzle starts");
         assert_eq!(game.ply(), 1);
         assert_eq!(next.status(), Status::YourTurn);
+    }
+
+    #[test]
+    fn show_solution_recovers_from_a_wrong_move() {
+        let mut runner = PuzzleRunner::new(0);
+        let mut game = Game::new();
+        runner.start(&mut game, 1.0).expect("puzzle starts");
+        runner.reject_wrong(1.0);
+        game.try_play_uci("d1d2")
+            .expect("wrong move is still legal");
+        assert_eq!(runner.status(), Status::WrongMove);
+        runner
+            .show_solution(&mut game, 1.2)
+            .expect("solution undoes the wrong move and replays");
+        assert_eq!(runner.status(), Status::Solution);
+        assert_eq!(game.ply(), 2);
+        assert!(game.is_checkmate());
+    }
+
+    #[test]
+    fn show_solution_after_solving_keeps_the_board() {
+        let mut runner = PuzzleRunner::new(0);
+        let mut game = Game::new();
+        runner.start(&mut game, 1.0).expect("puzzle starts");
+        runner.accept_correct(1.1, true);
+        game.try_play_uci("d1d8").expect("checkmate move");
+        game.go_back();
+        runner
+            .show_solution(&mut game, 1.2)
+            .expect("already solved puzzle can be revealed");
+        assert_eq!(runner.status(), Status::Solution);
+        assert_eq!(game.ply(), 2);
+        assert!(game.is_checkmate());
+        runner
+            .show_solution(&mut game, 1.3)
+            .expect("repeated reveal is harmless");
+        assert_eq!(game.ply(), 2);
+        assert!(game.is_checkmate());
+    }
+
+    #[test]
+    fn repeated_solution_reveal_preserves_an_alternative_mate() {
+        let mut runner = PuzzleRunner::new(1);
+        let mut game = Game::new();
+        runner.start(&mut game, 1.0).expect("puzzle starts");
+        runner.accept_correct(1.1, true);
+        game.try_play_uci("e5e8").expect("alternative checkmate");
+        game.go_back();
+        runner.show_solution(&mut game, 1.2).expect("reveal");
+        runner.show_solution(&mut game, 1.3).expect("second reveal");
+        assert_eq!(runner.status(), Status::Solution);
+        assert_eq!(game.ply(), 2);
+        assert_eq!(game.last_move().map(|m| m.to()), Some(Square::E8));
+        assert!(game.is_checkmate());
     }
 }

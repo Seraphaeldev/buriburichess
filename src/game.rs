@@ -385,6 +385,20 @@ mod tests {
     }
 
     #[test]
+    fn truncate_last_removes_the_rejected_ply() {
+        let mut game = Game::new();
+        game.try_play_uci("e2e4").expect("legal UCI");
+        game.try_play_uci("e7e5").expect("legal UCI");
+        game.try_play_uci("d1h5").expect("legal UCI");
+        assert_eq!(game.ply_count(), 4);
+        assert!(game.truncate_last());
+        assert_eq!(game.ply_count(), 3);
+        assert_eq!(game.ply(), 2);
+        assert_eq!(game.san(3), None);
+        assert!(!Game::new().truncate_last());
+    }
+
+    #[test]
     fn plays_a_legal_pawn_move_and_swaps_turn() {
         let mut game = Game::new();
         let m = game.try_play(Square::E2, Square::E4).expect("e4 is legal");

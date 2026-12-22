@@ -196,24 +196,16 @@ fn starts_with_black(game: &Game) -> bool {
 }
 
 fn move_row_count(game: &Game) -> usize {
-    let total = game.ply_count().saturating_sub(1);
-    if total == 0 {
-        return 0;
-    }
-    if starts_with_black(game) {
-        (total + 1).div_ceil(2)
-    } else {
-        total.div_ceil(2)
-    }
+    (game.ply_count() - 1).div_ceil(2)
 }
 
 fn row_plies(game: &Game, row: usize) -> (Option<usize>, Option<usize>) {
     let total = game.ply_count();
     if starts_with_black(game) {
         let black = row * 2 + 1;
-        let white = if row == 0 { None } else { Some(row * 2) };
+        let white = black + 1;
         (
-            white.filter(|ply| *ply < total),
+            Some(white).filter(|ply| *ply < total),
             Some(black).filter(|ply| *ply < total),
         )
     } else {
@@ -749,4 +741,36 @@ pub fn handle_click(
             .map(|(_, (_, action))| action);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::a11y;
+
+    #[test]
+    fn mode_decoding_matches_accessibility_codes() {
+        assert_eq!(Mode::from_code(a11y::MODE_PLAY), Mode::Play);
+        assert_eq!(Mode::from_code(a11y::MODE_ANALYSIS), Mode::Analysis);
+        assert_eq!(Mode::from_code(a11y::MODE_EDITOR), Mode::Editor);
+        assert_eq!(Mode::from_code(a11y::MODE_PUZZLE), Mode::Puzzle);
+        for mode in ALL_MODES {
+            assert_eq!(Mode::from_code(mode.code()), mode);
+        }
+    }
+
+    #[test]
+    fn move_rows_follow_the_initial_mover() {
+        let mut black_first = Game::from_fen("7k/6pp/p7/8/8/8/5PPP/3R2K1 b - - 0 1").unwrap();
+        black_first.try_play_uci("a6a5").unwrap();
+        black_first.try_play_uci("d1d8").unwrap();
+        assert_eq!(move_row_count(&black_first), 1);
+        assert_eq!(row_plies(&black_first, 0), (Some(2), Some(1)));
+
+        let mut white_first = Game::new();
+        white_first.try_play_uci("e2e4").unwrap();
+        white_first.try_play_uci("e7e5").unwrap();
+        assert_eq!(move_row_count(&white_first), 1);
+        assert_eq!(row_plies(&white_first, 0), (Some(1), Some(2)));
+    }
 }

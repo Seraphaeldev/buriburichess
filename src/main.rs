@@ -120,7 +120,6 @@ async fn main() {
         let now = get_time();
         let mut animating = true;
         let commands = reader.take_commands();
-        pending_commands.extend(commands.iter().copied());
 
         match screen {
             Screen::Splash(tween) => {
@@ -158,6 +157,7 @@ async fn main() {
                 }
             }
             Screen::Game => {
+                pending_commands.extend(commands);
                 let (width, height) = (screen_width(), screen_height());
                 let mut layout = match mode {
                     Mode::Editor => BoardLayout::new_editor(width, height, board_flipped),
@@ -241,6 +241,143 @@ async fn main() {
                 let puzzle_view = (mode == Mode::Puzzle).then(|| puzzle_view(&puzzle, now));
                 let panel_action =
                     panel::handle_click(&game, &layout, mode, puzzle_view, menu_open);
+                let mut mode_changed = false;
+                let mut started_puzzle = false;
+
+                if let Some(action) = panel_action {
+                    match action {
+                        PanelAction::Jump(ply) => {
+                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
+                                game.go_to(ply);
+                                input.clear();
+                                pending_commands.clear();
+                            }
+                        }
+                        PanelAction::First => {
+                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
+                                game.go_start();
+                                input.clear();
+                            }
+                        }
+                        PanelAction::Prev => {
+                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
+                                game.go_back();
+                                input.clear();
+                            }
+                        }
+                        PanelAction::Next => {
+                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
+                                game.go_forward();
+                                input.clear();
+                            }
+                        }
+                        PanelAction::Last => {
+                            if mode != Mode::Puzzle || puzzle.nav_enabled() {
+                                game.go_end();
+                                input.clear();
+                            }
+                        }
+                        PanelAction::Menu => menu_open = !menu_open,
+                        PanelAction::SelectMode(choice) => {
+                            started_puzzle = apply_mode_change(
+                                mode,
+                                choice,
+                                &mut game,
+                                &mut board_flipped,
+                                &mut saved_game,
+                                &mut editor,
+                                &mut animations,
+                                &mut input,
+                                &mut pending_commands,
+                                &mut puzzle,
+                                &mut pending_reply_at,
+                                &mut takeback_at,
+                                now,
+                            );
+                            mode = choice;
+                            mode_changed = true;
+                            menu_open = false;
+                            pending_commands.clear();
+                        }
+                        PanelAction::Hint => {
+                            if mode == Mode::Puzzle {
+                                puzzle.get_hint(now);
+                            }
+                        }
+                        PanelAction::Solution => {
+                            if mode == Mode::Puzzle {
+                                show_puzzle_solution(
+                                    &mut puzzle,
+                                    &mut game,
+                                    &mut animations,
+                                    &mut input,
+                                    &mut pending_reply_at,
+                                    &mut takeback_at,
+                                    now,
+                                );
+                            }
+                        }
+                        PanelAction::NextPuzzle => {
+                            if mode == Mode::Puzzle {
+                                puzzle = puzzle.next();
+                                pending_reply_at = None;
+                                takeback_at = None;
+                                if start_puzzle(
+                                    &mut puzzle,
+                                    &mut game,
+                                    &mut animations,
+                                    &mut input,
+                                    now,
+                                ) {
+                                    board_flipped = puzzle.solver_color() == PieceColor::Black;
+                                    layout =
+                                        BoardLayout::new_with_panel(width, height, board_flipped);
+                                    animate_last_move(&game, &layout, &mut animations, now);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Dispatch accessibility commands in every mode, stopping the
+                // batch when a mode change invalidates commands from the old tree.
+                let queued = std::mem::take(&mut pending_commands);
+                for command in queued {
+                    if dispatch_command(
+                        command,
+                        now,
+                        width,
+                        height,
+                        &mut mode,
+                        &mut game,
+                        &mut board_flipped,
+                        &mut saved_game,
+                        &mut editor,
+                        &mut animations,
+                        &mut input,
+                        &mut puzzle,
+                        &mut pending_reply_at,
+                        &mut takeback_at,
+                        &mut menu_open,
+                        &mut layout,
+                        &mut started_puzzle,
+                    ) {
+                        mode_changed = true;
+                        break;
+                    }
+                }
+
+                if mode_changed {
+                    layout = match mode {
+                        Mode::Editor => BoardLayout::new_editor(width, height, board_flipped),
+                        Mode::Play | Mode::Analysis | Mode::Puzzle => {
+                            BoardLayout::new_with_panel(width, height, board_flipped)
+                        }
+                    };
+                    if started_puzzle {
+                        animate_last_move(&game, &layout, &mut animations, now);
+                    }
+                }
 
                 match mode {
                     Mode::Editor => {
@@ -263,6 +400,8 @@ async fn main() {
                                     board_flipped = false;
                                     pending_commands.clear();
                                     menu_open = false;
+                                    layout =
+                                        BoardLayout::new_with_panel(width, height, board_flipped);
                                 }
                                 Err(error) => editor.message = Some(error),
                             }
@@ -275,113 +414,16 @@ async fn main() {
                         animating = false;
                     }
                     Mode::Play | Mode::Analysis | Mode::Puzzle => {
-                        let mut puzzle_started = false;
-                        if let Some(action) = panel_action {
-                            match action {
-                                PanelAction::Jump(ply) => {
-                                    game.go_to(ply);
-                                    input.clear();
-                                    pending_commands.clear();
-                                }
-                                PanelAction::First => {
-                                    game.go_start();
-                                    input.clear();
-                                }
-                                PanelAction::Prev => {
-                                    game.go_back();
-                                    input.clear();
-                                }
-                                PanelAction::Next => {
-                                    game.go_forward();
-                                    input.clear();
-                                }
-                                PanelAction::Last => {
-                                    game.go_end();
-                                    input.clear();
-                                }
-                                PanelAction::Menu => menu_open = !menu_open,
-                                PanelAction::SelectMode(choice) => {
-                                    let started = apply_mode_change(
-                                        mode,
-                                        choice,
-                                        &mut game,
-                                        &mut board_flipped,
-                                        &mut saved_game,
-                                        &mut editor,
-                                        &mut animations,
-                                        &mut input,
-                                        &mut pending_commands,
-                                        &mut puzzle,
-                                        &mut pending_reply_at,
-                                        &mut takeback_at,
-                                        now,
-                                    );
-                                    mode = choice;
-                                    menu_open = false;
-                                    layout = match mode {
-                                        Mode::Editor => {
-                                            BoardLayout::new_editor(width, height, board_flipped)
-                                        }
-                                        Mode::Play | Mode::Analysis | Mode::Puzzle => {
-                                            BoardLayout::new_with_panel(
-                                                width,
-                                                height,
-                                                board_flipped,
-                                            )
-                                        }
-                                    };
-                                    if started {
-                                        puzzle_started = true;
-                                    }
-                                }
-                                PanelAction::Hint => {
-                                    puzzle.get_hint(now);
-                                }
-                                PanelAction::Solution => {
-                                    pending_reply_at = None;
-                                    takeback_at = None;
-                                    if puzzle.show_solution(&mut game, now).is_ok() {
-                                        animations.clear();
-                                        input.clear();
-                                        if game.is_check() {
-                                            animations.check(now);
-                                        }
-                                        if game.is_checkmate() {
-                                            animations.shake(now);
-                                        }
-                                    }
-                                }
-                                PanelAction::NextPuzzle => {
-                                    puzzle = puzzle.next();
-                                    pending_reply_at = None;
-                                    takeback_at = None;
-                                    puzzle_started = start_puzzle(
-                                        &mut puzzle,
-                                        &mut game,
-                                        &mut animations,
-                                        &mut input,
-                                        now,
-                                    );
-                                }
-                            }
-                        }
-                        if puzzle_started {
-                            board_flipped = puzzle.solver_color() == PieceColor::Black;
-                            layout = BoardLayout::new_with_panel(width, height, board_flipped);
-                            animate_last_move(&game, &layout, &mut animations, now);
-                        }
-
                         let arrows_navigate = mode == Mode::Analysis && !input.is_promoting();
-                        let board_move_paused = animations.board_turning(now)
-                            || pending_reply_at.is_some()
-                            || takeback_at.is_some()
-                            || (mode == Mode::Puzzle && puzzle.status() != Status::YourTurn);
-                        let nav_allowed = !animations.board_turning(now)
-                            && pending_reply_at.is_none()
-                            && takeback_at.is_none()
-                            && (mode != Mode::Puzzle || puzzle.nav_enabled());
-
-                        if !input.is_promoting() && nav_allowed {
+                        if nav_allowed(
+                            &animations,
+                            pending_reply_at,
+                            takeback_at,
+                            mode,
+                            &puzzle,
+                            now,
+                        ) && !input.is_promoting()
+                        {
                             let mut navigated = false;
                             if is_key_pressed(KeyCode::Comma)
                                 || (arrows_navigate && is_key_pressed(KeyCode::Left))
@@ -407,205 +449,15 @@ async fn main() {
                             }
                         }
 
-                        let queued = std::mem::take(&mut pending_commands);
-                        for command in queued {
-                            match command {
-                                Command::Dismiss => {}
-                                Command::Restart => {
-                                    if mode == Mode::Puzzle {
-                                        pending_reply_at = None;
-                                        takeback_at = None;
-                                        let started = start_puzzle(
-                                            &mut puzzle,
-                                            &mut game,
-                                            &mut animations,
-                                            &mut input,
-                                            now,
-                                        );
-                                        if started {
-                                            board_flipped =
-                                                puzzle.solver_color() == PieceColor::Black;
-                                            layout = BoardLayout::new_with_panel(
-                                                width,
-                                                height,
-                                                board_flipped,
-                                            );
-                                            animate_last_move(&game, &layout, &mut animations, now);
-                                        }
-                                    } else {
-                                        input.restart(&mut game, &mut animations);
-                                    }
-                                }
-                                Command::Square(index) if !board_move_paused => {
-                                    let wrong = if mode == Mode::Puzzle {
-                                        input.activate_square_filtered(
-                                            square_at(index),
-                                            &mut game,
-                                            &layout,
-                                            &mut animations,
-                                            now,
-                                            |probe, from, to, promotion| {
-                                                judge_move(
-                                                    &mut puzzle,
-                                                    &mut pending_reply_at,
-                                                    &mut takeback_at,
-                                                    now,
-                                                    probe,
-                                                    from,
-                                                    to,
-                                                    promotion,
-                                                )
-                                            },
-                                        )
-                                    } else {
-                                        input.activate_square(
-                                            square_at(index),
-                                            &mut game,
-                                            &layout,
-                                            &mut animations,
-                                            now,
-                                        )
-                                    };
-                                    if wrong {
-                                        input.clear();
-                                    }
-                                }
-                                Command::Promote(index) if !board_move_paused => {
-                                    let role = PROMOTION_ROLES
-                                        [(index as usize).min(PROMOTION_ROLES.len() - 1)];
-                                    let wrong = if mode == Mode::Puzzle {
-                                        input.choose_promotion_filtered(
-                                            role,
-                                            &mut game,
-                                            &layout,
-                                            &mut animations,
-                                            now,
-                                            |probe, from, to, promotion| {
-                                                judge_move(
-                                                    &mut puzzle,
-                                                    &mut pending_reply_at,
-                                                    &mut takeback_at,
-                                                    now,
-                                                    probe,
-                                                    from,
-                                                    to,
-                                                    promotion,
-                                                )
-                                            },
-                                        )
-                                    } else {
-                                        input.choose_promotion(
-                                            role,
-                                            &mut game,
-                                            &layout,
-                                            &mut animations,
-                                            now,
-                                        );
-                                        false
-                                    };
-                                    if wrong {
-                                        input.clear();
-                                    }
-                                }
-                                Command::Square(_) | Command::Promote(_) => {}
-                                Command::CancelPromotion => input.cancel_promotion(),
-                                Command::NavFirst if nav_allowed => {
-                                    game.go_start();
-                                    input.clear();
-                                }
-                                Command::NavPrev if nav_allowed => {
-                                    game.go_back();
-                                    input.clear();
-                                }
-                                Command::NavNext if nav_allowed => {
-                                    game.go_forward();
-                                    input.clear();
-                                }
-                                Command::NavLast if nav_allowed => {
-                                    game.go_end();
-                                    input.clear();
-                                }
-                                Command::NavFirst
-                                | Command::NavPrev
-                                | Command::NavNext
-                                | Command::NavLast => {}
-                                Command::Menu => menu_open = !menu_open,
-                                Command::SelectMode(code) => {
-                                    let choice = Mode::from_code(code);
-                                    let started = apply_mode_change(
-                                        mode,
-                                        choice,
-                                        &mut game,
-                                        &mut board_flipped,
-                                        &mut saved_game,
-                                        &mut editor,
-                                        &mut animations,
-                                        &mut input,
-                                        &mut pending_commands,
-                                        &mut puzzle,
-                                        &mut pending_reply_at,
-                                        &mut takeback_at,
-                                        now,
-                                    );
-                                    mode = choice;
-                                    menu_open = false;
-                                    layout = match mode {
-                                        Mode::Editor => {
-                                            BoardLayout::new_editor(width, height, board_flipped)
-                                        }
-                                        Mode::Play | Mode::Analysis | Mode::Puzzle => {
-                                            BoardLayout::new_with_panel(
-                                                width,
-                                                height,
-                                                board_flipped,
-                                            )
-                                        }
-                                    };
-                                    if started {
-                                        puzzle_started = true;
-                                    }
-                                }
-                                Command::PuzzleHint => {
-                                    puzzle.get_hint(now);
-                                }
-                                Command::PuzzleSolution => {
-                                    pending_reply_at = None;
-                                    takeback_at = None;
-                                    if puzzle.show_solution(&mut game, now).is_ok() {
-                                        animations.clear();
-                                        input.clear();
-                                        if game.is_check() {
-                                            animations.check(now);
-                                        }
-                                        if game.is_checkmate() {
-                                            animations.shake(now);
-                                        }
-                                    }
-                                }
-                                Command::PuzzleNext => {
-                                    puzzle = puzzle.next();
-                                    pending_reply_at = None;
-                                    takeback_at = None;
-                                    let started = start_puzzle(
-                                        &mut puzzle,
-                                        &mut game,
-                                        &mut animations,
-                                        &mut input,
-                                        now,
-                                    );
-                                    if started {
-                                        puzzle_started = true;
-                                    }
-                                }
-                            }
-                        }
-                        if puzzle_started {
-                            board_flipped = puzzle.solver_color() == PieceColor::Black;
-                            layout = BoardLayout::new_with_panel(width, height, board_flipped);
-                            animate_last_move(&game, &layout, &mut animations, now);
-                        }
-
-                        if !board_move_paused && panel_action.is_none() {
+                        if !board_move_paused(
+                            &animations,
+                            pending_reply_at,
+                            takeback_at,
+                            mode,
+                            &puzzle,
+                            now,
+                        ) && panel_action.is_none()
+                        {
                             let wrong = if mode == Mode::Puzzle {
                                 input.update_filtered(
                                     &mut game,
@@ -664,13 +516,8 @@ async fn main() {
                         } else {
                             board_flipped
                         };
-                        let draw_layout = match mode {
-                            Mode::Play | Mode::Analysis | Mode::Puzzle => {
-                                BoardLayout::new_with_panel(width, height, draw_flipped)
-                            }
-                            Mode::Editor => BoardLayout::new_editor(width, height, draw_flipped),
-                        }
-                        .shifted(animations.shake_offset(now));
+                        let draw_layout = BoardLayout::new_with_panel(width, height, draw_flipped)
+                            .shifted(animations.shake_offset(now));
 
                         clear_background(theme::BACKGROUND);
                         if turning {
@@ -764,6 +611,245 @@ fn puzzle_status_code(mode: Mode, status: Status) -> u8 {
         Status::Solved => crate::ui::a11y::PUZZLE_SOLVED,
         Status::Solution => crate::ui::a11y::PUZZLE_SOLUTION,
     }
+}
+
+/// True while board moves are temporarily blocked.
+fn board_move_paused(
+    animations: &Animations,
+    pending_reply_at: Option<f64>,
+    takeback_at: Option<f64>,
+    mode: Mode,
+    puzzle: &PuzzleRunner,
+    now: f64,
+) -> bool {
+    animations.board_turning(now)
+        || pending_reply_at.is_some()
+        || takeback_at.is_some()
+        || (mode == Mode::Puzzle && puzzle.status() != Status::YourTurn)
+}
+
+/// True while history navigation is safe in the current mode and puzzle state.
+fn nav_allowed(
+    animations: &Animations,
+    pending_reply_at: Option<f64>,
+    takeback_at: Option<f64>,
+    mode: Mode,
+    puzzle: &PuzzleRunner,
+    now: f64,
+) -> bool {
+    !animations.board_turning(now)
+        && pending_reply_at.is_none()
+        && takeback_at.is_none()
+        && (mode != Mode::Puzzle || puzzle.nav_enabled())
+}
+
+/// Reveals the puzzle solution, recovering from a pending wrong move or reply.
+fn show_puzzle_solution(
+    puzzle: &mut PuzzleRunner,
+    game: &mut Game,
+    animations: &mut Animations,
+    input: &mut InputState,
+    pending_reply_at: &mut Option<f64>,
+    takeback_at: &mut Option<f64>,
+    now: f64,
+) {
+    *pending_reply_at = None;
+    *takeback_at = None;
+    if puzzle.show_solution(game, now).is_ok() {
+        animations.clear();
+        input.clear();
+        if game.is_check() {
+            animations.check(now);
+        }
+        if game.is_checkmate() {
+            animations.shake(now);
+        }
+    }
+}
+
+/// Applies one assistive command. Returns true when the mode changed, so the
+/// caller stops processing commands from the old accessibility tree.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_command(
+    command: Command,
+    now: f64,
+    width: f32,
+    height: f32,
+    mode: &mut Mode,
+    game: &mut Game,
+    board_flipped: &mut bool,
+    saved_game: &mut Option<(Game, bool)>,
+    editor: &mut EditorState,
+    animations: &mut Animations,
+    input: &mut InputState,
+    puzzle: &mut PuzzleRunner,
+    pending_reply_at: &mut Option<f64>,
+    takeback_at: &mut Option<f64>,
+    menu_open: &mut bool,
+    layout: &mut BoardLayout,
+    started_puzzle: &mut bool,
+) -> bool {
+    // Recompute eligibility for each command: an earlier command in the same
+    // batch (Restart, PuzzleNext, SelectMode) can change mode or puzzle status.
+    let paused = board_move_paused(
+        animations,
+        *pending_reply_at,
+        *takeback_at,
+        *mode,
+        puzzle,
+        now,
+    );
+    let nav_ok = nav_allowed(
+        animations,
+        *pending_reply_at,
+        *takeback_at,
+        *mode,
+        puzzle,
+        now,
+    );
+    match command {
+        Command::Dismiss => {}
+        Command::Restart => {
+            if *mode == Mode::Puzzle {
+                *pending_reply_at = None;
+                *takeback_at = None;
+                *started_puzzle = start_puzzle(puzzle, game, animations, input, now);
+                if *started_puzzle {
+                    *board_flipped = puzzle.solver_color() == PieceColor::Black;
+                    *layout = BoardLayout::new_with_panel(width, height, *board_flipped);
+                    animate_last_move(game, layout, animations, now);
+                }
+            } else if *mode != Mode::Editor {
+                input.restart(game, animations);
+            }
+        }
+        Command::Square(index) if *mode != Mode::Editor && !paused => {
+            let wrong = if *mode == Mode::Puzzle {
+                input.activate_square_filtered(
+                    square_at(index),
+                    game,
+                    layout,
+                    animations,
+                    now,
+                    |probe, from, to, promotion| {
+                        judge_move(
+                            puzzle,
+                            pending_reply_at,
+                            takeback_at,
+                            now,
+                            probe,
+                            from,
+                            to,
+                            promotion,
+                        )
+                    },
+                )
+            } else {
+                input.activate_square(square_at(index), game, layout, animations, now)
+            };
+            if wrong {
+                input.clear();
+            }
+        }
+        Command::Promote(index) if *mode != Mode::Editor && !paused => {
+            let role = PROMOTION_ROLES[(index as usize).min(PROMOTION_ROLES.len() - 1)];
+            let wrong = if *mode == Mode::Puzzle {
+                input.choose_promotion_filtered(
+                    role,
+                    game,
+                    layout,
+                    animations,
+                    now,
+                    |probe, from, to, promotion| {
+                        judge_move(
+                            puzzle,
+                            pending_reply_at,
+                            takeback_at,
+                            now,
+                            probe,
+                            from,
+                            to,
+                            promotion,
+                        )
+                    },
+                )
+            } else {
+                input.choose_promotion(role, game, layout, animations, now);
+                false
+            };
+            if wrong {
+                input.clear();
+            }
+        }
+        Command::Square(_) | Command::Promote(_) => {}
+        Command::CancelPromotion => input.cancel_promotion(),
+        Command::NavFirst if *mode != Mode::Editor && nav_ok => {
+            game.go_start();
+            input.clear();
+        }
+        Command::NavPrev if *mode != Mode::Editor && nav_ok => {
+            game.go_back();
+            input.clear();
+        }
+        Command::NavNext if *mode != Mode::Editor && nav_ok => {
+            game.go_forward();
+            input.clear();
+        }
+        Command::NavLast if *mode != Mode::Editor && nav_ok => {
+            game.go_end();
+            input.clear();
+        }
+        Command::NavFirst | Command::NavPrev | Command::NavNext | Command::NavLast => {}
+        Command::Menu => *menu_open = !*menu_open,
+        Command::SelectMode(code) => {
+            let choice = Mode::from_code(code);
+            *started_puzzle = apply_mode_change(
+                *mode,
+                choice,
+                game,
+                board_flipped,
+                saved_game,
+                editor,
+                animations,
+                input,
+                &mut Vec::new(),
+                puzzle,
+                pending_reply_at,
+                takeback_at,
+                now,
+            );
+            *mode = choice;
+            *menu_open = false;
+            return true;
+        }
+        Command::PuzzleHint if *mode == Mode::Puzzle => {
+            puzzle.get_hint(now);
+        }
+        Command::PuzzleSolution if *mode == Mode::Puzzle => {
+            show_puzzle_solution(
+                puzzle,
+                game,
+                animations,
+                input,
+                pending_reply_at,
+                takeback_at,
+                now,
+            );
+        }
+        Command::PuzzleNext if *mode == Mode::Puzzle => {
+            *puzzle = puzzle.next();
+            *pending_reply_at = None;
+            *takeback_at = None;
+            *started_puzzle = start_puzzle(puzzle, game, animations, input, now);
+            if *started_puzzle {
+                *board_flipped = puzzle.solver_color() == PieceColor::Black;
+                *layout = BoardLayout::new_with_panel(width, height, *board_flipped);
+                animate_last_move(game, layout, animations, now);
+            }
+        }
+        Command::PuzzleHint | Command::PuzzleSolution | Command::PuzzleNext => {}
+    }
+    false
 }
 
 /// Judges a candidate puzzle move and schedules its delayed follow-up.
