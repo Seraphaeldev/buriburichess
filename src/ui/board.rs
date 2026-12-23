@@ -1,13 +1,10 @@
 //! Board rendering. Pieces come from individually authored PNG sprites that
 //! are decoded once at startup; the board itself is drawn with vector shapes.
 
-use macroquad::camera::{Camera2D, set_camera, set_default_camera};
 use macroquad::color::{Color, WHITE};
 use macroquad::math::{Rect, Vec2};
-use macroquad::miniquad::window::screen_size;
 use macroquad::shapes::{draw_circle, draw_rectangle, draw_rectangle_lines};
-use macroquad::texture::{DrawTextureParams, RenderTarget, draw_texture_ex, render_target};
-use macroquad::window::clear_background;
+use macroquad::texture::{DrawTextureParams, draw_texture_ex};
 use shakmaty::{Color as PieceColor, File, Piece, Rank, Role, Square};
 
 use crate::anim::Animations;
@@ -25,12 +22,6 @@ const PANEL_GAP: f32 = 16.0;
 const FILE_LABELS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 const RANK_LABELS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
 const REJECT_DURATION: f64 = 0.4;
-const TRANSPARENT: Color = Color {
-    r: 0.0,
-    g: 0.0,
-    b: 0.0,
-    a: 0.0,
-};
 
 /// Promotion choices in the order they are offered and keyed 1 through 4.
 pub const PROMOTION_ROLES: [Role; 4] = [Role::Queen, Role::Rook, Role::Bishop, Role::Knight];
@@ -212,25 +203,6 @@ impl BoardLayout {
         self.square
     }
 
-    /// Center of the board, used as the pivot for a turn.
-    fn board_center(&self) -> Vec2 {
-        Vec2::new(
-            self.origin.x + 4.0 * self.square,
-            self.origin.y + 4.0 * self.square,
-        )
-    }
-
-    /// Rotates a point around the board's center.
-    fn rotate(&self, point: Vec2, angle: f32) -> Vec2 {
-        let center = self.board_center();
-        let offset = point - center;
-        center
-            + Vec2::new(
-                offset.x * angle.cos() - offset.y * angle.sin(),
-                offset.x * angle.sin() + offset.y * angle.cos(),
-            )
-    }
-
     /// Returns the square under `point`, if the point is on the board.
     pub fn square_at(&self, point: Vec2) -> Option<Square> {
         let file = (point.x - self.origin.x) / self.square;
@@ -262,11 +234,6 @@ impl BoardLayout {
         )
     }
 
-    /// Returns a piece's screen position part-way through a board turn.
-    fn rotated_center(&self, square: Square, angle: f32) -> Vec2 {
-        self.rotate(self.center(square), angle)
-    }
-
     /// Hit area for promotion choice `index`, in the margin above or below
     /// the board so it never leaves the window on the first or last rank.
     pub fn promotion_choice(&self, to: Square, index: usize, scale: f32) -> Rect {
@@ -293,21 +260,6 @@ impl BoardLayout {
         hidden: Option<Square>,
         animations: &Animations,
         now: f64,
-    ) {
-        self.draw_surface(game, sprites, view, animations, now, 1.0);
-        self.draw_pieces(game, sprites, hidden, animations, now);
-    }
-
-    /// Draws everything on the board surface. Coordinates can be faded out
-    /// while the surface itself is rendered to a texture for a turn.
-    fn draw_surface(
-        &self,
-        game: &Game,
-        sprites: &PieceSprites,
-        view: ViewState,
-        animations: &Animations,
-        now: f64,
-        coordinate_alpha: f32,
     ) {
         let scale = theme::text_scale();
         self.draw_squares();
@@ -366,7 +318,7 @@ impl BoardLayout {
                 theme::FOCUS,
             );
         }
-        self.draw_coordinates(coordinate_alpha);
+        self.draw_coordinates();
 
         if let Some(pulse) = animations.check_pulse(now)
             && let Some(king) = game.board().king_of(game.turn())
@@ -405,6 +357,7 @@ impl BoardLayout {
         if let Some((square, color)) = view.promotion {
             self.draw_promotion(sprites, square, color, scale);
         }
+        self.draw_pieces(game, sprites, hidden, animations, now);
     }
 
     /// Draws pieces in their settled positions, including in-flight slides.
@@ -442,31 +395,10 @@ impl BoardLayout {
         }
     }
 
-    /// Draws pieces along the turn's arc, kept upright so they stay readable.
-    fn draw_turning_pieces(
-        &self,
-        game: &Game,
-        sprites: &PieceSprites,
-        animations: &Animations,
-        angle: f32,
-    ) {
-        for rank in 0..8 {
-            for file in 0..8 {
-                let square = Square::from_coords(File::new(file), Rank::new(rank));
-                if animations.covers(square) {
-                    continue;
-                }
-                if let Some(piece) = game.piece_at(square) {
-                    self.draw_sprite(sprites, self.rotated_center(square, angle), piece, 1.0, 1.0);
-                }
-            }
-        }
-    }
-
     /// Draws an editor board (no game state / highlights).
     pub fn draw_editor(&self, board: &shakmaty::Board, sprites: &PieceSprites) {
         self.draw_squares();
-        self.draw_coordinates(1.0);
+        self.draw_coordinates();
         for rank in 0..8 {
             for file in 0..8 {
                 let square = Square::from_coords(File::new(file), Rank::new(rank));
@@ -506,26 +438,17 @@ impl BoardLayout {
         }
     }
 
-    fn coord_color(square_is_light: bool, alpha: f32) -> Color {
-        let base = if square_is_light {
-            theme::BOARD_DARK
+    fn coord_color(square_is_light: bool) -> Color {
+        if square_is_light {
+            theme::COORD_ON_LIGHT
         } else {
-            theme::BOARD_LIGHT
-        };
-        Color { a: alpha, ..base }
-    }
-
-    fn draw_coordinates(&self, alpha: f32) {
-        self.draw_coordinates_oriented(alpha, self.flipped());
-    }
-
-    /// Draws in-board coordinates for an explicit orientation. During a turn
-    /// the visible orientation flips halfway through the rotation.
-    fn draw_coordinates_oriented(&self, alpha: f32, flipped: bool) {
-        if alpha <= 0.0 {
-            return;
+            theme::COORD_ON_DARK
         }
-        // Lichess-style coordinates: inside the board, alternating by square color.
+    }
+
+    /// Draws in-board coordinates, alternating by square color for legibility.
+    fn draw_coordinates(&self) {
+        let flipped = self.flipped();
         let font_size = (self.square * 0.16).max(8.0);
         let pad = self.square * 0.04;
         for index in 0..8u32 {
@@ -537,24 +460,22 @@ impl BoardLayout {
             let file_label = FILE_LABELS[file as usize];
             let file_width = text::measure(file_label, font_size);
             let file_square_is_light = (file + bottom_rank).is_multiple_of(2);
-            let file_color = Self::coord_color(file_square_is_light, alpha);
             text::draw(
                 file_label,
                 self.origin.x + (index as f32 + 1.0) * self.square - file_width - pad,
                 self.origin.y + 8.0 * self.square - pad,
                 font_size,
-                file_color,
+                Self::coord_color(file_square_is_light),
             );
 
             let rank_label = RANK_LABELS[rank as usize];
             let rank_square_is_light = (left_file + rank).is_multiple_of(2);
-            let rank_color = Self::coord_color(rank_square_is_light, alpha);
             text::draw(
                 rank_label,
                 self.origin.x + pad,
                 self.origin.y + index as f32 * self.square + font_size + pad * 0.5,
                 font_size,
-                rank_color,
+                Self::coord_color(rank_square_is_light),
             );
         }
     }
@@ -656,95 +577,6 @@ impl BoardLayout {
     }
 }
 
-/// Renders the board surface to a texture so it can rotate smoothly between
-/// players. The texture is reused across frames and resized with the window.
-pub struct BoardTurnRenderer {
-    target: Option<RenderTarget>,
-}
-
-impl Default for BoardTurnRenderer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BoardTurnRenderer {
-    /// Creates an empty render surface.
-    pub fn new() -> Self {
-        Self { target: None }
-    }
-
-    /// Draws a board mid-turn. `angle` is the surface rotation in radians;
-    /// pieces follow the arc but stay upright.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &mut self,
-        layout: &BoardLayout,
-        game: &Game,
-        sprites: &PieceSprites,
-        view: ViewState,
-        _hidden: Option<Square>,
-        animations: &Animations,
-        now: f64,
-        angle: f32,
-    ) {
-        let (width, height) = screen_size();
-        if width < 1.0 || height < 1.0 {
-            return;
-        }
-        let needs_target = self.target.as_ref().is_none_or(|target| {
-            (target.texture.width() - width).abs() > 1.0
-                || (target.texture.height() - height).abs() > 1.0
-        });
-        if needs_target {
-            self.target = Some(render_target(width as u32, height as u32));
-        }
-        let Some(target) = self.target.as_ref() else {
-            return;
-        };
-
-        let mut camera = Camera2D::from_display_rect(Rect::new(
-            0.0,
-            0.0,
-            macroquad::window::screen_width(),
-            macroquad::window::screen_height(),
-        ));
-        camera.render_target = Some(target.clone());
-        set_camera(&camera);
-        clear_background(TRANSPARENT);
-        layout.draw_surface(game, sprites, view, animations, now, 0.0);
-        set_default_camera();
-
-        clear_background(theme::BACKGROUND);
-        let screen = Vec2::new(
-            macroquad::window::screen_width(),
-            macroquad::window::screen_height(),
-        );
-        draw_texture_ex(
-            &target.texture,
-            0.0,
-            0.0,
-            WHITE,
-            DrawTextureParams {
-                dest_size: Some(screen),
-                rotation: angle,
-                pivot: Some(layout.board_center()),
-                flip_y: true,
-                ..Default::default()
-            },
-        );
-        layout.draw_turning_pieces(game, sprites, animations, angle);
-        // The board's labels stay upright and fade through the edge-on frame,
-        // switching to the destination orientation once past 90 degrees.
-        let visible_flipped = if angle < std::f32::consts::FRAC_PI_2 {
-            layout.flipped()
-        } else {
-            !layout.flipped()
-        };
-        layout.draw_coordinates_oriented(angle.cos().abs(), visible_flipped);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,55 +643,5 @@ mod tests {
             }
         }
         assert!(layout.center(Square::A1).x > layout.center(Square::H1).x);
-    }
-
-    #[test]
-    fn half_turn_lands_on_the_flipped_layout() {
-        let white = BoardLayout::new_oriented(900.0, 760.0, false);
-        let black = BoardLayout::new_oriented(900.0, 760.0, true);
-        for rank in 0..8 {
-            for file in 0..8 {
-                let square = Square::from_coords(File::new(file), Rank::new(rank));
-                let rotated = white.rotated_center(square, std::f32::consts::PI);
-                let expected = black.center(square);
-                assert!(
-                    (rotated - expected).length() < 1e-3,
-                    "{square} does not land on its flipped center",
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn zero_turn_keeps_pieces_in_place() {
-        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
-        for rank in 0..8 {
-            for file in 0..8 {
-                let square = Square::from_coords(File::new(file), Rank::new(rank));
-                let rotated = layout.rotated_center(square, 0.0);
-                assert!((rotated - layout.center(square)).length() < 1e-6);
-            }
-        }
-    }
-
-    #[test]
-    fn turn_from_either_orientation_starts_at_its_own_side() {
-        let white = BoardLayout::new_oriented(900.0, 760.0, false);
-        let black = BoardLayout::new_oriented(900.0, 760.0, true);
-        for (start, end) in [(&white, &black), (&black, &white)] {
-            for rank in 0..8 {
-                for file in 0..8 {
-                    let square = Square::from_coords(File::new(file), Rank::new(rank));
-                    assert!(
-                        (start.rotated_center(square, 0.0) - start.center(square)).length() < 1e-6
-                    );
-                    let rotated = start.rotated_center(square, std::f32::consts::PI);
-                    assert!(
-                        (rotated - end.center(square)).length() < 1e-3,
-                        "{square} does not land on the opposite orientation",
-                    );
-                }
-            }
-        }
     }
 }

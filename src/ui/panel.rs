@@ -113,8 +113,6 @@ const NAV_HEIGHT: f32 = 40.0;
 const PUZZLE_BUTTONS_MIN_HEIGHT: f32 = 88.0;
 /// Room for icon, heading and subtitle.
 const CARD_HINT_MIN_HEIGHT: f32 = 60.0;
-/// Room for the header plus the navigation hint line below it.
-const CARD_NAV_HINT_MIN_HEIGHT: f32 = 74.0;
 const ALL_MODES: [Mode; 4] = [Mode::Play, Mode::Analysis, Mode::Puzzle, Mode::Editor];
 const PUZZLE_BUTTONS: [&str; 3] = ["Get a hint", "View the solution", "Next puzzle"];
 const NAV_BUTTONS: [&str; 5] = ["|<", "<", ">", ">|", "Menu"];
@@ -267,7 +265,7 @@ pub fn draw(
     draw_rectangle_lines(panel.x, panel.y, panel.w, panel.h, 1.0, theme::BORDER);
 
     draw_move_list(game, list_rect(layout), sprites, mode, scale);
-    draw_prompt(card_rect(layout), game, sprites, mode, puzzle, scale);
+    draw_prompt(card_rect(layout), game, sprites, puzzle, scale);
     draw_nav(nav_rect(layout), puzzle, scale);
     if menu_open {
         draw_menu(panel, mode, scale);
@@ -430,7 +428,6 @@ fn draw_prompt(
     rect: Rect,
     game: &Game,
     sprites: &PieceSprites,
-    mode: Mode,
     puzzle: Option<PuzzleView>,
     scale: f32,
 ) {
@@ -531,23 +528,10 @@ fn draw_prompt(
         }
     }
 
-    if let Some(view) = puzzle {
-        if rect.h >= PUZZLE_BUTTONS_MIN_HEIGHT * scale {
-            draw_puzzle_buttons(rect, scale, view);
-        }
-    } else if rect.h >= CARD_NAV_HINT_MIN_HEIGHT * scale {
-        let hint = if mode == Mode::Analysis {
-            "Left/Right or ,/. step  -  Home/End jump"
-        } else {
-            ",/. step  -  Home/End jump"
-        };
-        text::draw(
-            hint,
-            rect.x + 12.0 * scale,
-            rect.y + rect.h - 14.0 * scale,
-            10.5 * scale,
-            theme::MUTED,
-        );
+    if let Some(view) = puzzle
+        && rect.h >= PUZZLE_BUTTONS_MIN_HEIGHT * scale
+    {
+        draw_puzzle_buttons(rect, scale, view);
     }
 }
 
@@ -609,7 +593,7 @@ fn draw_puzzle_buttons(rect: Rect, scale: f32, view: PuzzleView) {
             button.x + (button.w - width) * 0.5,
             button.y + button.h * 0.66,
             size,
-            if active { theme::TEXT } else { theme::MUTED },
+            if active { theme::TEXT } else { theme::DIM },
         );
     }
 }
@@ -655,7 +639,7 @@ fn draw_nav(rect: Rect, puzzle: Option<PuzzleView>, scale: f32) {
             button.x + (button.w - width) * 0.5,
             button.y + button.h * 0.66,
             size,
-            if active { theme::TEXT } else { theme::MUTED },
+            if active { theme::TEXT } else { theme::DIM },
         );
     }
 }

@@ -20,7 +20,7 @@ use crate::anim::{Animations, MoveAnimation, SCREEN_FADE, SplashTween, ease_in_o
 use crate::game::Game;
 use crate::puzzle::{Decision, PuzzleRunner, REPLY_DELAY, Status, TAKEBACK_DELAY};
 use crate::ui::a11y::{Command, ScreenReader, Snapshot, square_at, square_index};
-use crate::ui::board::{BoardLayout, BoardTurnRenderer, PROMOTION_ROLES};
+use crate::ui::board::{BoardLayout, PROMOTION_ROLES};
 use crate::ui::editor::EditorState;
 use crate::ui::input::{CommitOutcome, InputState};
 use crate::ui::panel::{self, Mode, PanelAction, PuzzleView};
@@ -106,7 +106,6 @@ async fn main() {
     let mut screen = Screen::Splash(SplashTween::new(get_time()));
     let mut reader = ScreenReader::new();
     let mut board_flipped = false;
-    let mut turn_renderer = BoardTurnRenderer::new();
     let mut pending_commands: Vec<Command> = Vec::new();
     // Bumped whenever the mode or puzzle identity changes, so delayed
     // assistive commands from the previous tree are discarded.
@@ -282,14 +281,7 @@ async fn main() {
 
                 let mut puzzle_view =
                     (mode == Mode::Puzzle).then(|| puzzle_panel_view(&puzzle, now));
-                let mouse_nav_ok = nav_allowed(
-                    &animations,
-                    pending_reply_at,
-                    takeback_at,
-                    mode,
-                    &puzzle,
-                    now,
-                );
+                let mouse_nav_ok = nav_allowed(pending_reply_at, takeback_at, mode, &puzzle);
                 let panel_action =
                     panel::handle_click(&game, &layout, mode, puzzle_view, menu_open);
                 let mut started_puzzle = false;
@@ -480,14 +472,8 @@ async fn main() {
                     }
                     Mode::Play | Mode::Analysis | Mode::Puzzle => {
                         let arrows_navigate = mode == Mode::Analysis && !input.is_promoting();
-                        if nav_allowed(
-                            &animations,
-                            pending_reply_at,
-                            takeback_at,
-                            mode,
-                            &puzzle,
-                            now,
-                        ) && !input.is_promoting()
+                        if nav_allowed(pending_reply_at, takeback_at, mode, &puzzle)
+                            && !input.is_promoting()
                         {
                             let mut navigated = false;
                             if is_key_pressed(KeyCode::Comma)
@@ -515,14 +501,8 @@ async fn main() {
                             }
                         }
 
-                        if !board_move_paused(
-                            &animations,
-                            pending_reply_at,
-                            takeback_at,
-                            mode,
-                            &puzzle,
-                            now,
-                        ) && panel_action.is_none()
+                        if !board_move_paused(pending_reply_at, takeback_at, mode, &puzzle)
+                            && panel_action.is_none()
                         {
                             let wrong = if mode == Mode::Puzzle {
                                 input.update_filtered(
@@ -560,57 +540,25 @@ async fn main() {
                         }
                         animations.update(now);
 
-                        let wanted_flip = game.turn() == PieceColor::Black;
-                        if !animations.board_turning(now)
-                            && !animations.moves_busy(now)
-                            && wanted_flip != board_flipped
-                            && mode == Mode::Play
-                        {
-                            animations.turn(now);
-                            board_flipped = wanted_flip;
-                        }
-
                         let dragged = input.dragged_piece();
                         let mut view = input.view();
                         view.hint = puzzle_view.and_then(|_| puzzle.hint_active(now));
-                        let turning = animations.board_turning(now);
-                        // `board_flipped` is already the destination side, so the
-                        // turn starts from the opposite (previous) orientation and
-                        // rotates 180° to reach `board_flipped` in either direction.
-                        let draw_flipped = if turning {
-                            !board_flipped
-                        } else {
-                            board_flipped
-                        };
-                        let draw_layout = BoardLayout::new_with_panel(width, height, draw_flipped)
+                        let draw_layout = BoardLayout::new_with_panel(width, height, board_flipped)
                             .shifted(animations.shake_offset(now));
 
                         clear_background(theme::BACKGROUND);
-                        if turning {
-                            turn_renderer.draw(
-                                &draw_layout,
-                                &game,
-                                &sprites,
-                                view,
-                                dragged.map(|(from, _)| from),
-                                &animations,
-                                now,
-                                animations.turn_progress(now).unwrap_or(0.0) * std::f32::consts::PI,
-                            );
-                        } else {
-                            draw_layout.draw(
-                                &game,
-                                &sprites,
-                                view,
-                                dragged.map(|(from, _)| from),
-                                &animations,
-                                now,
-                            );
-                            if let Some((from, pointer)) = dragged
-                                && let Some(piece) = game.piece_at(from)
-                            {
-                                draw_layout.draw_piece_at(&sprites, pointer, piece);
-                            }
+                        draw_layout.draw(
+                            &game,
+                            &sprites,
+                            view,
+                            dragged.map(|(from, _)| from),
+                            &animations,
+                            now,
+                        );
+                        if let Some((from, pointer)) = dragged
+                            && let Some(piece) = game.piece_at(from)
+                        {
+                            draw_layout.draw_piece_at(&sprites, pointer, piece);
                         }
                         panel::draw(&game, &draw_layout, &sprites, mode, puzzle_view, menu_open);
                         if mode != Mode::Puzzle {
@@ -645,22 +593,8 @@ async fn main() {
                     .then(|| puzzle.hint_active(now).map(square_index))
                     .flatten(),
                 menu_open,
-                moves_paused: board_move_paused(
-                    &animations,
-                    pending_reply_at,
-                    takeback_at,
-                    mode,
-                    &puzzle,
-                    now,
-                ),
-                nav_paused: !nav_allowed(
-                    &animations,
-                    pending_reply_at,
-                    takeback_at,
-                    mode,
-                    &puzzle,
-                    now,
-                ),
+                moves_paused: board_move_paused(pending_reply_at, takeback_at, mode, &puzzle),
+                nav_paused: !nav_allowed(pending_reply_at, takeback_at, mode, &puzzle),
                 ..Snapshot::board(&game, &input, mode.code())
             },
         };
@@ -700,30 +634,24 @@ fn puzzle_status_code(mode: Mode, status: Status) -> u8 {
 
 /// True while board moves are temporarily blocked.
 fn board_move_paused(
-    animations: &Animations,
     pending_reply_at: Option<f64>,
     takeback_at: Option<f64>,
     mode: Mode,
     puzzle: &PuzzleRunner,
-    now: f64,
 ) -> bool {
-    animations.board_turning(now)
-        || pending_reply_at.is_some()
+    pending_reply_at.is_some()
         || takeback_at.is_some()
         || (mode == Mode::Puzzle && puzzle.status() != Status::YourTurn)
 }
 
 /// True while history navigation is safe in the current mode and puzzle state.
 fn nav_allowed(
-    animations: &Animations,
     pending_reply_at: Option<f64>,
     takeback_at: Option<f64>,
     mode: Mode,
     puzzle: &PuzzleRunner,
-    now: f64,
 ) -> bool {
-    !animations.board_turning(now)
-        && pending_reply_at.is_none()
+    pending_reply_at.is_none()
         && takeback_at.is_none()
         && (mode != Mode::Puzzle || puzzle.nav_enabled())
 }
@@ -777,22 +705,8 @@ fn dispatch_command(
 ) -> bool {
     // Recompute eligibility for each command: an earlier command in the same
     // batch (Restart, PuzzleNext, SelectMode) can change mode or puzzle status.
-    let paused = board_move_paused(
-        animations,
-        *pending_reply_at,
-        *takeback_at,
-        *mode,
-        puzzle,
-        now,
-    );
-    let nav_ok = nav_allowed(
-        animations,
-        *pending_reply_at,
-        *takeback_at,
-        *mode,
-        puzzle,
-        now,
-    );
+    let paused = board_move_paused(*pending_reply_at, *takeback_at, *mode, puzzle);
+    let nav_ok = nav_allowed(*pending_reply_at, *takeback_at, *mode, puzzle);
     match command {
         Command::Dismiss => {}
         Command::Restart => {

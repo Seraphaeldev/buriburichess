@@ -10,7 +10,7 @@ A lightweight, animated desktop chess game written in Rust.
 - Local two-player chess on one machine
 - Legal move validation, check/checkmate, draws, and promotion via [`shakmaty`](https://crates.io/crates/shakmaty)
 - Animated board and pieces rendered with [`macroquad`](https://crates.io/crates/macroquad)
-- The board turns to face the player whose turn is next
+- Stable board orientation: puzzles orient to the solver's side; no per-turn rotation
 - Always-visible SAN move list beside the board with click-to-jump and back/forward/start/end navigation
 - Five built-in puzzles in Lichess FEN + UCI format, with hints, solution reveal and immediate-mate acceptance
 - Board editor for placing pieces, setting the side to move, and playing from a position
