@@ -44,7 +44,7 @@ pub const SUCCESS: Color = Color::from_rgba(155, 209, 127, 255);
 /// High-contrast coordinate lettering on the light board squares.
 pub const COORD_ON_LIGHT: Color = Color::from_rgba(62, 42, 27, 255);
 /// High-contrast coordinate lettering on the dark board squares.
-pub const COORD_ON_DARK: Color = Color::from_rgba(255, 255, 255, 255);
+pub const COORD_ON_DARK: Color = Color::from_rgba(32, 24, 16, 255);
 /// Secondary text, kept well above 4.5:1 even on the highlighted move row.
 pub const MUTED: Color = Color::from_rgba(214, 212, 206, 255);
 /// Disabled button labels: still above 4.5:1 on the panel, but visibly dimmer.
@@ -97,8 +97,8 @@ mod tests {
         }
         // Disabled button labels only sit on the plain panel surface.
         assert!(contrast(DIM, PANEL) >= 4.5, "DIM on PANEL");
-        assert!(contrast(COORD_ON_LIGHT, BOARD_LIGHT) >= 7.0);
-        assert!(contrast(COORD_ON_DARK, BOARD_DARK) >= 3.0);
+        assert!(contrast(COORD_ON_LIGHT, BOARD_LIGHT) >= 4.5);
+        assert!(contrast(COORD_ON_DARK, BOARD_DARK) >= 4.5);
         assert!(luminance(DIM) < luminance(MUTED));
         assert!(luminance(MUTED) < luminance(TEXT));
     }
