@@ -3,11 +3,11 @@
 use macroquad::input::{MouseButton, is_mouse_button_pressed, mouse_position};
 use macroquad::math::{Rect, Vec2};
 use macroquad::shapes::{draw_rectangle, draw_rectangle_lines};
-use macroquad::text::{draw_text, measure_text};
 use shakmaty::{Board, Color, Piece, Role, Square};
 
 use crate::ui::board::BoardLayout;
 use crate::ui::pieces::PieceSprites;
+use crate::ui::text;
 use crate::ui::theme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,7 +118,7 @@ impl EditorState {
         let scale = theme::text_scale();
         let y = layout.origin().y + layout.square() * 8.0 + 22.0 * scale;
         let title = "Editor: click a piece, then a square. C clear, S start, T side to move.";
-        draw_text(title, layout.origin().x, y, 14.0 * scale, theme::MUTED);
+        text::draw(title, layout.origin().x, y, 14.0 * scale, theme::MUTED);
 
         for (rect, tool) in self.palette_items(layout) {
             let selected = self.tool == tool;
@@ -145,8 +145,8 @@ impl EditorState {
                 Tool::Erase => {
                     let label = "X";
                     let size = 18.0 * scale;
-                    let width = measure_text(label, None, size as u16, 1.0).width;
-                    draw_text(
+                    let width = text::measure(label, size);
+                    text::draw(
                         label,
                         rect.x + (rect.w - width) * 0.5,
                         rect.y + rect.h * 0.65,
@@ -166,7 +166,7 @@ impl EditorState {
             Color::White => "White to move",
             Color::Black => "Black to move",
         };
-        draw_text(
+        text::draw(
             turn,
             layout.origin().x,
             y + layout.square() + 28.0 * scale,
@@ -175,7 +175,7 @@ impl EditorState {
         );
 
         if let Some(message) = &self.message {
-            draw_text(
+            text::draw(
                 message,
                 layout.origin().x,
                 y + layout.square() + 46.0 * scale,

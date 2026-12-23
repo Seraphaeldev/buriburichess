@@ -15,6 +15,20 @@ use crate::ui::theme;
 
 const DRAG_THRESHOLD: f32 = 7.0;
 
+/// How a candidate move is treated before it reaches `Game`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitOutcome {
+    /// Commit the move normally.
+    Allow,
+    /// Commit the move, but report a wrong puzzle move to the caller.
+    Wrong,
+    /// Reject the move like an illegal one, leaving `Game` untouched.
+    Reject,
+}
+
+/// Judges a candidate move before `Game` commits it.
+type CommitFilter<'a> = &'a mut dyn FnMut(&Game, Square, Square, Option<Role>) -> CommitOutcome;
+
 #[derive(Clone, Copy)]
 enum DragState {
     Idle,
@@ -76,17 +90,50 @@ impl InputState {
         now: f64,
         arrows_navigate: bool,
     ) {
-        if is_key_pressed(KeyCode::R) {
-            self.restart(game, animations);
-            return;
-        }
+        let _ = self.update_filtered(
+            game,
+            layout,
+            animations,
+            now,
+            arrows_navigate,
+            |_, _, _, _| CommitOutcome::Allow,
+        );
+    }
 
+    /// Like [`Self::update`], but asks `filter` about every candidate move
+    /// before it reaches `Game`. Returns true when a move classified as
+    /// [`CommitOutcome::Wrong`] was committed, so the caller can take it back.
+    pub fn update_filtered<F>(
+        &mut self,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+        arrows_navigate: bool,
+        filter: F,
+    ) -> bool
+    where
+        F: FnMut(&Game, Square, Square, Option<Role>) -> CommitOutcome,
+    {
+        let mut filter = filter;
+        self.update_inner(game, layout, animations, now, arrows_navigate, &mut filter)
+    }
+
+    fn update_inner(
+        &mut self,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+        arrows_navigate: bool,
+        filter: CommitFilter<'_>,
+    ) -> bool {
         self.pointer = mouse_position().into();
         self.hovered = layout.square_at(self.pointer);
 
         if is_key_pressed(KeyCode::Escape) {
             self.clear();
-            return;
+            return false;
         }
 
         if self.pending_promotion.is_some() {
@@ -102,8 +149,7 @@ impl InputState {
                 None
             };
             if let Some(role) = role {
-                self.finish_promotion(game, layout, animations, role, now);
-                return;
+                return self.finish_promotion(game, layout, animations, role, now, filter);
             }
             if is_mouse_button_pressed(MouseButton::Left) {
                 let to = self
@@ -114,12 +160,12 @@ impl InputState {
                         .promotion_choice(to, index, theme::text_scale())
                         .contains(self.pointer)
                     {
-                        self.finish_promotion(game, layout, animations, *candidate, now);
-                        return;
+                        return self
+                            .finish_promotion(game, layout, animations, *candidate, now, filter);
                     }
                 }
             }
-            return;
+            return false;
         }
 
         if !arrows_navigate && is_key_pressed(KeyCode::Left) {
@@ -134,12 +180,17 @@ impl InputState {
         if is_key_pressed(KeyCode::Down) {
             self.move_focus(0, -1);
         }
+        let mut wrong = false;
+        let mut keyboard_handled = false;
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
-            self.on_activate(game, layout, animations, now);
-            return;
+            let before_ply = game.ply();
+            let before_promotion = self.pending_promotion.is_some();
+            wrong = self.on_activate(game, layout, animations, now, filter);
+            keyboard_handled =
+                game.ply() != before_ply || (!before_promotion && self.pending_promotion.is_some());
         }
 
-        if is_mouse_button_pressed(MouseButton::Left) {
+        if !keyboard_handled && is_mouse_button_pressed(MouseButton::Left) {
             self.keyboard_focus = false;
             self.on_press(game, self.hovered, self.pointer);
         }
@@ -153,12 +204,17 @@ impl InputState {
         }
 
         if is_mouse_button_released(MouseButton::Left) {
-            self.on_release(game, layout, animations, self.hovered, now);
+            if keyboard_handled {
+                self.drag = DragState::Idle;
+            } else {
+                wrong |= self.on_release(game, layout, animations, self.hovered, now, filter);
+            }
         }
 
         if game.is_game_over() {
             self.clear();
         }
+        wrong
     }
 
     /// What the board should draw on top of the position this frame.
@@ -171,6 +227,7 @@ impl InputState {
                 .pending_promotion
                 .map(|pending| (pending.to, pending.color)),
             rejected: self.rejected,
+            hint: None,
         }
     }
 
@@ -196,16 +253,36 @@ impl InputState {
         layout: &BoardLayout,
         animations: &mut Animations,
         now: f64,
-    ) {
+    ) -> bool {
+        self.activate_square_filtered(square, game, layout, animations, now, |_, _, _, _| {
+            CommitOutcome::Allow
+        })
+    }
+
+    /// Like [`Self::activate_square`], but applies the same commit filter as
+    /// [`Self::update_filtered`]. Returns true on a wrong puzzle move.
+    pub fn activate_square_filtered<F>(
+        &mut self,
+        square: Square,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+        filter: F,
+    ) -> bool
+    where
+        F: FnMut(&Game, Square, Square, Option<Role>) -> CommitOutcome,
+    {
         // While the picker is open, assistive board actions must not silently
         // replace the pending promotion the way the update() guard prevents
         // for mouse and keyboard input.
         if self.pending_promotion.is_some() {
-            return;
+            return false;
         }
         self.focus = square;
         self.keyboard_focus = true;
-        self.on_activate(game, layout, animations, now);
+        let mut filter = filter;
+        self.on_activate(game, layout, animations, now, &mut filter)
     }
 
     /// Picks a promotion piece while the picker is open.
@@ -217,9 +294,31 @@ impl InputState {
         animations: &mut Animations,
         now: f64,
     ) {
+        let _ =
+            self.choose_promotion_filtered(role, game, layout, animations, now, |_, _, _, _| {
+                CommitOutcome::Allow
+            });
+    }
+
+    /// Like [`Self::choose_promotion`], but applies the puzzle commit filter.
+    /// Returns true on a wrong puzzle move.
+    pub fn choose_promotion_filtered<F>(
+        &mut self,
+        role: Role,
+        game: &mut Game,
+        layout: &BoardLayout,
+        animations: &mut Animations,
+        now: f64,
+        filter: F,
+    ) -> bool
+    where
+        F: FnMut(&Game, Square, Square, Option<Role>) -> CommitOutcome,
+    {
         if self.pending_promotion.is_some() {
-            self.finish_promotion(game, layout, animations, role, now);
+            let mut filter = filter;
+            return self.finish_promotion(game, layout, animations, role, now, &mut filter);
         }
+        false
     }
 
     /// Dismisses an open promotion picker without playing a move.
@@ -249,7 +348,8 @@ impl InputState {
         layout: &BoardLayout,
         animations: &mut Animations,
         now: f64,
-    ) {
+        filter: CommitFilter<'_>,
+    ) -> bool {
         let square = self.focus;
         match self.selected {
             None => {
@@ -261,9 +361,13 @@ impl InputState {
                 } else {
                     self.reject(square, now);
                 }
+                false
             }
-            Some(from) if from == square => self.clear(),
-            Some(from) => self.try_commit(game, layout, animations, from, square, now),
+            Some(from) if from == square => {
+                self.clear();
+                false
+            }
+            Some(from) => self.try_commit(game, layout, animations, from, square, now, filter),
         }
     }
 
@@ -307,11 +411,12 @@ impl InputState {
         animations: &mut Animations,
         hovered: Option<Square>,
         now: f64,
-    ) {
+        filter: CommitFilter<'_>,
+    ) -> bool {
         let drag = self.drag;
         self.drag = DragState::Idle;
         let (DragState::Pressed { from, .. } | DragState::Dragging { from }) = drag else {
-            return;
+            return false;
         };
 
         let Some(to) = hovered else {
@@ -320,14 +425,15 @@ impl InputState {
             } else {
                 self.selected = None;
             }
-            return;
+            return false;
         };
 
-        self.try_commit(game, layout, animations, from, to, now);
+        self.try_commit(game, layout, animations, from, to, now, filter)
     }
 
     /// Validates the move shape, opens the promotion picker if needed, then
     /// plays through `Game` and queues the resulting animation.
+    #[allow(clippy::too_many_arguments)]
     fn try_commit(
         &mut self,
         game: &mut Game,
@@ -336,14 +442,15 @@ impl InputState {
         from: Square,
         to: Square,
         now: f64,
-    ) {
+        filter: CommitFilter<'_>,
+    ) -> bool {
         if to == from {
             self.selected = Some(from);
-            return;
+            return false;
         }
         let Some(mover) = game.piece_at(from) else {
             self.clear();
-            return;
+            return false;
         };
         let color = game.turn();
         let is_pawn = mover.role == Role::Pawn;
@@ -367,7 +474,14 @@ impl InputState {
                 color,
                 captured,
             });
-            return;
+            return false;
+        }
+
+        let verdict = filter(game, from, to, None);
+        if verdict == CommitOutcome::Reject {
+            self.reject(to, now);
+            self.selected = Some(from);
+            return false;
         }
 
         let castling = castling_side(from, to, Some(mover));
@@ -375,7 +489,7 @@ impl InputState {
         if game.try_play(from, to).is_err() {
             self.reject(to, now);
             self.selected = Some(from);
-            return;
+            return false;
         }
 
         self.selected = None;
@@ -406,6 +520,7 @@ impl InputState {
         if game.is_checkmate() {
             animations.shake(now);
         }
+        verdict == CommitOutcome::Wrong
     }
 
     fn finish_promotion(
@@ -415,17 +530,20 @@ impl InputState {
         animations: &mut Animations,
         role: Role,
         now: f64,
-    ) {
+        filter: CommitFilter<'_>,
+    ) -> bool {
         let Some(pending) = self.pending_promotion.take() else {
-            return;
+            return false;
         };
-        if game
-            .try_play_as(pending.from, pending.to, Some(role))
-            .is_err()
+        let verdict = filter(game, pending.from, pending.to, Some(role));
+        if verdict == CommitOutcome::Reject
+            || game
+                .try_play_as(pending.from, pending.to, Some(role))
+                .is_err()
         {
             self.reject(pending.to, now);
             self.clear();
-            return;
+            return false;
         }
         self.selected = None;
         Self::queue_move(
@@ -443,6 +561,7 @@ impl InputState {
         if game.is_checkmate() {
             animations.shake(now);
         }
+        verdict == CommitOutcome::Wrong
     }
 
     fn capture_snapshot(
@@ -541,6 +660,7 @@ mod tests {
             Square::A2,
             Square::A8,
             1.0,
+            &mut |_, _, _, _| CommitOutcome::Allow,
         );
         assert!(input.pending_promotion.is_none());
         assert!(input.rejected.is_some());
@@ -568,5 +688,94 @@ mod tests {
             input.pending_promotion.map(|pending| pending.to),
             Some(Square::E8)
         );
+    }
+
+    #[test]
+    fn replacing_a_move_after_go_back_advances_the_current_ply() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E2,
+            Square::E4,
+            1.0,
+            &mut |_, _, _, _| CommitOutcome::Allow,
+        );
+        game.go_back();
+        let before_ply = game.ply();
+        let before_count = game.ply_count();
+        input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::D2,
+            Square::D4,
+            1.0,
+            &mut |_, _, _, _| CommitOutcome::Allow,
+        );
+        assert_eq!(game.ply_count(), before_count);
+        assert_eq!(game.ply(), before_ply + 1);
+    }
+
+    #[test]
+    fn wrong_commit_verdict_is_reported_after_playing_the_move() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+
+        let wrong = input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E2,
+            Square::E4,
+            1.0,
+            &mut |_, _, _, _| CommitOutcome::Wrong,
+        );
+        assert!(wrong);
+        assert_eq!(game.ply(), 1);
+        assert!(animations.moves_busy(1.0));
+        game.go_back();
+        assert_eq!(game.ply(), 0);
+    }
+
+    #[test]
+    fn filtered_wrong_move_remains_last_for_takeback() {
+        let mut game =
+            Game::from_fen("7k/6pp/p7/8/8/8/5PPP/3R2K1 b - - 0 1").expect("valid puzzle FEN");
+        game.try_play_uci("a6a5").expect("opponent's first move");
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let filter = |probe: &Game, _: Square, _: Square, _: Option<Role>| {
+            assert_eq!(probe.ply_count(), 2);
+            CommitOutcome::Wrong
+        };
+
+        assert!(!input.activate_square_filtered(
+            Square::D1,
+            &mut game,
+            &layout,
+            &mut animations,
+            1.0,
+            filter,
+        ));
+        assert!(input.activate_square_filtered(
+            Square::D2,
+            &mut game,
+            &layout,
+            &mut animations,
+            1.0,
+            filter,
+        ));
+        assert_eq!(game.ply_count(), 3);
+        game.go_end();
+        assert!(game.truncate_last());
+        assert_eq!(game.ply_count(), 2);
     }
 }

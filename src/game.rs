@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use shakmaty::{
     Board, CastlingMode, Chess, Color, FromSetup, Move, Piece, Position, Role, Setup, Square,
-    san::San,
+    fen::Fen, san::San, uci::UciMove,
 };
 
 /// Why a requested move could not be played.
@@ -30,6 +30,8 @@ struct Snapshot {
     last_move: Option<Move>,
     /// Standard algebraic notation of the move that reached this snapshot.
     san: Option<San>,
+    /// Colour of the piece that made the move that reached this snapshot.
+    mover: Option<Color>,
     occurrences: HashMap<Chess, u8>,
 }
 
@@ -41,12 +43,14 @@ impl Snapshot {
             position,
             last_move: None,
             san: None,
+            mover: None,
             occurrences,
         }
     }
 }
 
 /// A local two-player game with move history for analysis navigation.
+#[derive(Clone)]
 pub struct Game {
     history: Vec<Snapshot>,
     cursor: usize,
@@ -84,6 +88,15 @@ impl Game {
         setup.board = board;
         setup.turn = turn;
         let position = Chess::from_setup(setup, CastlingMode::Standard)
+            .map_err(|e| format!("invalid position: {e}"))?;
+        Ok(Self::from_position(position))
+    }
+
+    /// Starts a game from a FEN string using standard chess castling rules.
+    pub fn from_fen(fen: &str) -> Result<Self, String> {
+        let fen: Fen = fen.parse().map_err(|e| format!("invalid FEN: {e}"))?;
+        let position = fen
+            .into_position(CastlingMode::Standard)
             .map_err(|e| format!("invalid position: {e}"))?;
         Ok(Self::from_position(position))
     }
@@ -171,6 +184,11 @@ impl Game {
         self.history.get(ply)?.san
     }
 
+    /// Colour of the piece that played the move that reached `ply`.
+    pub fn mover_color(&self, ply: usize) -> Option<Color> {
+        self.history.get(ply)?.mover
+    }
+
     pub fn can_go_back(&self) -> bool {
         self.cursor > 0
     }
@@ -205,6 +223,22 @@ impl Game {
         self.cursor = self.history.len() - 1;
     }
 
+    /// Jumps directly to `ply`, clamped to the available history.
+    pub fn go_to(&mut self, ply: usize) {
+        self.cursor = ply.min(self.history.len() - 1);
+    }
+
+    /// Drops the last move from history, keeping the cursor in range.
+    pub fn truncate_last(&mut self) -> bool {
+        if self.history.len() > 1 {
+            self.history.pop();
+            self.cursor = self.cursor.min(self.history.len() - 1);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Attempts to play a move from `from` to `to`, promoting to a queen.
     ///
     /// Castling is matched on the king's landing square (shakmaty's
@@ -233,7 +267,32 @@ impl Game {
         let chosen = self
             .find_move(from, to, piece.color, promotion)
             .ok_or(MoveError::Illegal)?;
-        // If browsing history, playing a move branches from the current ply.
+        self.play_legal(chosen, piece.color)
+    }
+
+    /// Plays a legal move given in UCI notation, e.g. `e2e4` or `e7e8q`.
+    pub fn try_play_uci(&mut self, uci: &str) -> Result<Move, String> {
+        if self.is_game_over() {
+            return Err("game is over".to_string());
+        }
+        let parsed: UciMove = uci.parse().map_err(|e| format!("invalid UCI: {e}"))?;
+        let chosen = parsed
+            .to_move(self.position())
+            .map_err(|e| format!("illegal UCI: {e}"))?;
+        let mover = self
+            .piece_at(chosen.from().unwrap_or(chosen.to()))
+            .map(|piece| piece.color)
+            .unwrap_or(self.turn());
+        self.play_legal(chosen, mover)
+            .map_err(|e| format!("cannot play {uci}: {e:?}"))
+    }
+
+    /// Records `chosen` (already validated against the current position) and
+    /// advances history, branching if the user was browsing earlier plies.
+    fn play_legal(&mut self, chosen: Move, mover: Color) -> Result<Move, MoveError> {
+        if self.is_game_over() {
+            return Err(MoveError::GameOver);
+        }
         if self.cursor + 1 != self.history.len() {
             self.history.truncate(self.cursor + 1);
         }
@@ -241,6 +300,7 @@ impl Game {
         // `chosen` came from this position's legal moves, so the unchecked
         // play cannot violate chess rules. This avoids consuming the position.
         next.san = Some(San::from_move(&self.current().position, chosen));
+        next.mover = Some(mover);
         next.position.play_unchecked(chosen);
         *next.occurrences.entry(next.position.clone()).or_insert(0) += 1;
         next.last_move = Some(chosen);
@@ -299,9 +359,43 @@ mod tests {
     use shakmaty::Square;
 
     #[test]
+    fn starts_from_a_fen_and_plays_uci() {
+        let mut game =
+            Game::from_fen("7k/6pp/p7/8/8/8/5PPP/3R2K1 b - - 0 1").expect("valid puzzle FEN");
+        assert_eq!(game.turn(), Color::Black);
+        assert_eq!(
+            game.try_play_uci("a6a5").expect("legal UCI").to(),
+            Square::A5
+        );
+        assert_eq!(game.mover_color(1), Some(Color::Black));
+        assert_eq!(
+            game.try_play_uci("d1d8").expect("legal UCI").to(),
+            Square::D8
+        );
+        assert_eq!(game.mover_color(2), Some(Color::White));
+        assert!(game.is_checkmate());
+        assert!(Game::from_fen("not a fen").is_err());
+        assert!(game.try_play_uci("e2e4").is_err());
+    }
+
+    #[test]
     fn starts_with_twenty_legal_moves() {
         let game = Game::new();
         assert_eq!(game.position().legal_moves().len(), 20);
+    }
+
+    #[test]
+    fn truncate_last_removes_the_rejected_ply() {
+        let mut game = Game::new();
+        game.try_play_uci("e2e4").expect("legal UCI");
+        game.try_play_uci("e7e5").expect("legal UCI");
+        game.try_play_uci("d1h5").expect("legal UCI");
+        assert_eq!(game.ply_count(), 4);
+        assert!(game.truncate_last());
+        assert_eq!(game.ply_count(), 3);
+        assert_eq!(game.ply(), 2);
+        assert_eq!(game.san(3), None);
+        assert!(!Game::new().truncate_last());
     }
 
     #[test]

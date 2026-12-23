@@ -6,7 +6,6 @@ use macroquad::color::{Color, WHITE};
 use macroquad::math::{Rect, Vec2};
 use macroquad::miniquad::window::screen_size;
 use macroquad::shapes::{draw_circle, draw_rectangle, draw_rectangle_lines};
-use macroquad::text::{draw_text, measure_text};
 use macroquad::texture::{DrawTextureParams, RenderTarget, draw_texture_ex, render_target};
 use macroquad::window::clear_background;
 use shakmaty::{Color as PieceColor, File, Piece, Rank, Role, Square};
@@ -14,13 +13,15 @@ use shakmaty::{Color as PieceColor, File, Piece, Rank, Role, Square};
 use crate::anim::Animations;
 use crate::game::Game;
 use crate::ui::pieces::PieceSprites;
+use crate::ui::text;
 use crate::ui::theme;
 
-const BOARD_MARGIN: f32 = 40.0;
+const BOARD_MARGIN: f32 = 28.0;
 const BOARD_TOP_SPACE: f32 = 56.0;
 const BOARD_BOTTOM_SPACE: f32 = 56.0;
 const EDITOR_BOTTOM_SPACE: f32 = 150.0;
-const ANALYSIS_SIDEBAR_WIDTH: f32 = 220.0;
+const PANEL_WIDTH: f32 = 300.0;
+const PANEL_GAP: f32 = 16.0;
 const FILE_LABELS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 const RANK_LABELS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
 const REJECT_DURATION: f64 = 0.4;
@@ -45,11 +46,8 @@ pub struct ViewState {
     pub promotion: Option<(Square, PieceColor)>,
     /// Illegal destination and the time it was rejected.
     pub rejected: Option<(Square, f64)>,
-}
-
-/// Width reserved for the analysis move list on the right of the board.
-pub fn analysis_sidebar_width() -> f32 {
-    (ANALYSIS_SIDEBAR_WIDTH * theme::text_scale()).min(260.0)
+    /// Source square highlighted by a puzzle hint.
+    pub hint: Option<Square>,
 }
 
 /// Maps screen coordinates to board squares and back.
@@ -58,6 +56,7 @@ pub struct BoardLayout {
     origin: Vec2,
     square: f32,
     flipped: bool,
+    panel: Rect,
 }
 
 impl BoardLayout {
@@ -73,15 +72,71 @@ impl BoardLayout {
         )
     }
 
-    /// Computes a board with room for the always-visible move list on the right.
-    pub fn new_with_sidebar(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
-        Self::new_with_space(
+    /// Computes a board with the wider right panel beside it, centering the
+    /// board and panel together as one block.
+    pub fn new_with_panel(screen_width: f32, screen_height: f32, flipped: bool) -> Self {
+        let scale = theme::text_scale();
+        Self::with_panel(
             screen_width,
             screen_height,
             flipped,
-            analysis_sidebar_width(),
-            BOARD_BOTTOM_SPACE,
+            scale,
+            (PANEL_WIDTH * scale).min(340.0),
+            PANEL_GAP * scale,
         )
+    }
+
+    /// Pure side-by-side layout calculation, including a compact fallback when
+    /// the window is too narrow to fit the board and panel together.
+    fn with_panel(
+        screen_width: f32,
+        screen_height: f32,
+        flipped: bool,
+        scale: f32,
+        panel: f32,
+        gap: f32,
+    ) -> Self {
+        let margins = 2.0 * BOARD_MARGIN * scale + gap + panel;
+        // Keep at least 24px per square; below that stack the panel under the
+        // board so controls remain reachable on narrow windows.
+        if screen_width < margins + 8.0 * 24.0 * scale {
+            let panel_h = (160.0 * scale).min((screen_height * 0.38).max(120.0 * scale));
+            let bottom = panel_h + gap + BOARD_MARGIN * scale;
+            let board = Self::with_space(screen_width, screen_height, flipped, 0.0, bottom);
+            let board_bottom = board.origin.y + board.square * 8.0;
+            let panel_rect = Rect::new(
+                BOARD_MARGIN * scale,
+                (board_bottom + gap).min((screen_height - panel_h).max(0.0)),
+                (screen_width - 2.0 * BOARD_MARGIN * scale).max(8.0),
+                (screen_height - (board_bottom + gap) - BOARD_MARGIN * scale)
+                    .clamp(80.0 * scale, panel_h),
+            );
+            return Self {
+                panel: panel_rect,
+                ..board
+            };
+        }
+        let available_width = screen_width - margins;
+        let available_height =
+            (screen_height - BOARD_TOP_SPACE * scale - BOARD_BOTTOM_SPACE * scale).max(8.0);
+        let square = available_width.min(available_height) / 8.0;
+        let board_size = square * 8.0;
+        let group_width = board_size + gap + panel;
+        let origin = Vec2::new(
+            (screen_width - group_width) * 0.5,
+            BOARD_TOP_SPACE * scale + (available_height - board_size) * 0.5,
+        );
+        Self {
+            origin,
+            square,
+            flipped,
+            panel: Rect::new(origin.x + board_size + gap, origin.y, panel, board_size),
+        }
+    }
+
+    /// Rectangle occupied by the right-hand panel.
+    pub fn panel_rect(&self) -> Rect {
+        self.panel
     }
 
     /// Computes a board with room for the editor palette below it.
@@ -102,6 +157,22 @@ impl BoardLayout {
         sidebar_width: f32,
         bottom_space: f32,
     ) -> Self {
+        Self::with_space(
+            screen_width,
+            screen_height,
+            flipped,
+            sidebar_width,
+            bottom_space,
+        )
+    }
+
+    fn with_space(
+        screen_width: f32,
+        screen_height: f32,
+        flipped: bool,
+        sidebar_width: f32,
+        bottom_space: f32,
+    ) -> Self {
         let available_width = (screen_width - 2.0 * BOARD_MARGIN - sidebar_width).max(8.0);
         let available_height = (screen_height - BOARD_TOP_SPACE - bottom_space).max(8.0);
         let square = available_width.min(available_height) / 8.0;
@@ -114,6 +185,7 @@ impl BoardLayout {
             origin,
             square,
             flipped,
+            panel: Rect::new(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -261,7 +333,29 @@ impl BoardLayout {
         {
             self.draw_highlight(square, theme::HOVER);
         }
-        if let Some(square) = view.focus {
+        if let Some(square) = view.hint {
+            let center = self.center(square);
+            let rect = Rect::new(
+                center.x - self.square * 0.5,
+                center.y - self.square * 0.5,
+                self.square,
+                self.square,
+            );
+            draw_rectangle(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                Color {
+                    a: 0.28,
+                    ..theme::FOCUS
+                },
+            );
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 3.0 * scale, theme::FOCUS);
+        }
+        if let Some(square) = view.focus
+            && view.hint != Some(square)
+        {
             let center = self.center(square);
             draw_rectangle_lines(
                 center.x - self.square * 0.5,
@@ -441,10 +535,10 @@ impl BoardLayout {
             let left_file: u32 = if flipped { 7 } else { 0 };
 
             let file_label = FILE_LABELS[file as usize];
-            let file_width = measure_text(file_label, None, font_size as u16, 1.0).width;
+            let file_width = text::measure(file_label, font_size);
             let file_square_is_light = (file + bottom_rank).is_multiple_of(2);
             let file_color = Self::coord_color(file_square_is_light, alpha);
-            draw_text(
+            text::draw(
                 file_label,
                 self.origin.x + (index as f32 + 1.0) * self.square - file_width - pad,
                 self.origin.y + 8.0 * self.square - pad,
@@ -455,7 +549,7 @@ impl BoardLayout {
             let rank_label = RANK_LABELS[rank as usize];
             let rank_square_is_light = (left_file + rank).is_multiple_of(2);
             let rank_color = Self::coord_color(rank_square_is_light, alpha);
-            draw_text(
+            text::draw(
                 rank_label,
                 self.origin.x + pad,
                 self.origin.y + index as f32 * self.square + font_size + pad * 0.5,
@@ -528,8 +622,8 @@ impl BoardLayout {
             self.draw_sprite(sprites, center, Piece { color, role: *role }, 1.0, 0.7);
             let key = (index + 1).to_string();
             let key_size = (11.0 * scale).max(9.0);
-            let key_width = measure_text(&key, None, key_size as u16, 1.0).width;
-            draw_text(
+            let key_width = text::measure(&key, key_size);
+            text::draw(
                 &key,
                 rect.x + rect.w - key_width - 2.0,
                 rect.y + rect.h - 2.0,
@@ -680,6 +774,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn narrow_window_keeps_the_board_inside_the_viewport() {
+        let scale = 0.8;
+        let panel = (PANEL_WIDTH * scale).min(340.0);
+        let gap = PANEL_GAP * scale;
+        let layout = BoardLayout::with_panel(240.0, 500.0, false, scale, panel, gap);
+        assert!(layout.origin().x >= 0.0);
+        assert!(layout.origin().x + 8.0 * layout.square <= 240.0);
+        assert!(layout.square >= 24.0 * scale);
+        let panel_rect = layout.panel_rect();
+        assert!(panel_rect.x >= 0.0);
+        assert!(panel_rect.y >= 0.0);
+        assert!(panel_rect.x + panel_rect.w <= 240.0);
+        assert!(panel_rect.y + panel_rect.h <= 500.0);
+
+        // A size where the side-by-side layout fits keeps its centered group.
+        let wide = BoardLayout::with_panel(900.0, 760.0, false, 1.0, PANEL_WIDTH, PANEL_GAP);
+        assert!(wide.origin().x >= 0.0);
+        assert!(wide.origin().x + 8.0 * wide.square + PANEL_GAP + PANEL_WIDTH <= 900.0);
+        let wide_panel = wide.panel_rect();
+        assert!(wide_panel.x + wide_panel.w <= 900.0);
+        assert!(wide_panel.y + wide_panel.h <= 760.0);
     }
 
     #[test]
