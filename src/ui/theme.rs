@@ -41,10 +41,16 @@ pub const REJECT: Color = Color::from_rgba(255, 90, 107, 255);
 pub const CHECK: Color = Color::from_rgba(255, 90, 107, 255);
 /// Green success accent for solved puzzles.
 pub const SUCCESS: Color = Color::from_rgba(155, 209, 127, 255);
-/// Coordinates and secondary text.
-pub const MUTED: Color = Color::from_rgba(168, 166, 160, 255);
+/// High-contrast coordinate lettering on the light board squares.
+pub const COORD_ON_LIGHT: Color = Color::from_rgba(62, 42, 27, 255);
+/// High-contrast coordinate lettering on the dark board squares.
+pub const COORD_ON_DARK: Color = Color::from_rgba(32, 24, 16, 255);
+/// Secondary text, kept well above 4.5:1 even on the highlighted move row.
+pub const MUTED: Color = Color::from_rgba(214, 212, 206, 255);
+/// Disabled button labels: still above 4.5:1 on the panel, but visibly dimmer.
+pub const DIM: Color = Color::from_rgba(156, 154, 148, 255);
 /// Primary text.
-pub const TEXT: Color = Color::from_rgba(237, 237, 234, 255);
+pub const TEXT: Color = Color::from_rgba(248, 248, 245, 255);
 /// Checkmate banner.
 pub const BANNER: Color = Color::from_rgba(255, 209, 82, 255);
 
@@ -54,4 +60,46 @@ pub fn text_scale() -> f32 {
     (screen_width() / 900.0)
         .min(screen_height() / 760.0)
         .clamp(0.8, 2.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Color) -> f32 {
+        let channel = |value: f32| {
+            let c = value / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r * 255.0)
+            + 0.7152 * channel(color.g * 255.0)
+            + 0.0722 * channel(color.b * 255.0)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (light, dark) = if luminance(a) >= luminance(b) {
+            (luminance(a), luminance(b))
+        } else {
+            (luminance(b), luminance(a))
+        };
+        (light + 0.05) / (dark + 0.05)
+    }
+
+    #[test]
+    fn game_view_text_meets_high_contrast_targets() {
+        for bg in [PANEL, PANEL_ALT, PANEL_ACTIVE, CARD] {
+            assert!(contrast(MUTED, bg) >= 4.5, "MUTED on {bg:?}");
+            assert!(contrast(TEXT, bg) >= 7.0, "TEXT on {bg:?}");
+        }
+        // Disabled button labels only sit on the plain panel surface.
+        assert!(contrast(DIM, PANEL) >= 4.5, "DIM on PANEL");
+        assert!(contrast(COORD_ON_LIGHT, BOARD_LIGHT) >= 4.5);
+        assert!(contrast(COORD_ON_DARK, BOARD_DARK) >= 4.5);
+        assert!(luminance(DIM) < luminance(MUTED));
+        assert!(luminance(MUTED) < luminance(TEXT));
+    }
 }
