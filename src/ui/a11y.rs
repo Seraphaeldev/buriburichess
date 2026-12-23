@@ -133,6 +133,10 @@ pub struct Snapshot {
     pub puzzle_hint_square: Option<u8>,
     /// True while the mode menu is open.
     pub menu_open: bool,
+    /// True while board piece moves are temporarily paused.
+    pub moves_paused: bool,
+    /// True while move-list navigation is temporarily paused.
+    pub nav_paused: bool,
 }
 
 impl Default for Snapshot {
@@ -157,6 +161,8 @@ impl Default for Snapshot {
             puzzle_title: "",
             puzzle_hint_square: None,
             menu_open: false,
+            moves_paused: false,
+            nav_paused: false,
         }
     }
 }
@@ -518,9 +524,12 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
                 if snapshot.selected == Some(index) {
                     square.set_selected(true);
                 }
-                // Board clicks are suspended while a promotion is pending;
-                // the tree still describes the squares for reading.
-                if snapshot.promotion.is_none() {
+                // Board clicks are suspended while a promotion is pending or
+                // board interaction is temporarily paused (turn/reply/takeback).
+                if snapshot.promotion.is_none()
+                    && !snapshot.moves_paused
+                    && snapshot.mode != MODE_EDITOR
+                {
                     square.add_action(Action::Click);
                 }
                 let square_id = id(SQUARE_BASE + index as u64);
@@ -732,6 +741,9 @@ fn mode_name(mode: u8) -> &'static str {
 
 /// True while the move-list nav buttons can step history safely.
 fn nav_history_enabled(snapshot: &Snapshot) -> bool {
+    if snapshot.nav_paused {
+        return false;
+    }
     match snapshot.mode {
         MODE_EDITOR => false,
         MODE_PUZZLE => matches!(snapshot.puzzle_status, PUZZLE_SOLVED | PUZZLE_SOLUTION),
@@ -1139,6 +1151,22 @@ mod tests {
         let solved = build_tree(&snapshot);
         assert!(node(&solved, NAV_BASE).supports_action(Action::Click));
         assert!(node(&solved, NAV_BASE + 4).supports_action(Action::Click));
+    }
+
+    #[test]
+    fn paused_board_turn_hides_square_and_nav_actions() {
+        let mut snapshot = Snapshot::board(&Game::new(), &InputState::new(), MODE_PLAY);
+        snapshot.moves_paused = true;
+        snapshot.nav_paused = true;
+        let tree = build_tree(&snapshot);
+        for id in [SQUARE_BASE, SQUARE_BASE + 63, NAV_BASE, NAV_BASE + 3] {
+            assert!(
+                !node(&tree, id).supports_action(Action::Click),
+                "{id} should not be clickable while paused"
+            );
+        }
+        assert!(node(&tree, NAV_BASE + 4).supports_action(Action::Click)); // Menu stays clickable
+        assert!(node(&tree, RESTART).supports_action(Action::Click));
     }
 
     #[test]

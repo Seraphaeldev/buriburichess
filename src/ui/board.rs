@@ -50,22 +50,13 @@ pub struct ViewState {
     pub hint: Option<Square>,
 }
 
-/// Width of the right-hand panel beside the board.
-pub fn panel_width() -> f32 {
-    (PANEL_WIDTH * theme::text_scale()).min(340.0)
-}
-
-/// Gap between the board and the right-hand panel.
-pub fn panel_gap() -> f32 {
-    PANEL_GAP * theme::text_scale()
-}
-
 /// Maps screen coordinates to board squares and back.
 #[derive(Clone, Copy)]
 pub struct BoardLayout {
     origin: Vec2,
     square: f32,
     flipped: bool,
+    panel: Rect,
 }
 
 impl BoardLayout {
@@ -106,16 +97,24 @@ impl BoardLayout {
         gap: f32,
     ) -> Self {
         let margins = 2.0 * BOARD_MARGIN * scale + gap + panel;
-        // Keep at least 24px per square; below that show a centered full-width
-        // board rather than pushing the board off the left edge.
+        // Keep at least 24px per square; below that stack the panel under the
+        // board so controls remain reachable on narrow windows.
         if screen_width < margins + 8.0 * 24.0 * scale {
-            return Self::with_space(
-                screen_width,
-                screen_height,
-                flipped,
-                0.0,
-                BOARD_BOTTOM_SPACE * scale,
+            let panel_h = (160.0 * scale).min((screen_height * 0.38).max(120.0 * scale));
+            let bottom = panel_h + gap + BOARD_MARGIN * scale;
+            let board = Self::with_space(screen_width, screen_height, flipped, 0.0, bottom);
+            let board_bottom = board.origin.y + board.square * 8.0;
+            let panel_rect = Rect::new(
+                BOARD_MARGIN * scale,
+                (board_bottom + gap).min((screen_height - panel_h).max(0.0)),
+                (screen_width - 2.0 * BOARD_MARGIN * scale).max(8.0),
+                (screen_height - (board_bottom + gap) - BOARD_MARGIN * scale)
+                    .clamp(80.0 * scale, panel_h),
             );
+            return Self {
+                panel: panel_rect,
+                ..board
+            };
         }
         let available_width = screen_width - margins;
         let available_height =
@@ -123,24 +122,21 @@ impl BoardLayout {
         let square = available_width.min(available_height) / 8.0;
         let board_size = square * 8.0;
         let group_width = board_size + gap + panel;
+        let origin = Vec2::new(
+            (screen_width - group_width) * 0.5,
+            BOARD_TOP_SPACE * scale + (available_height - board_size) * 0.5,
+        );
         Self {
-            origin: Vec2::new(
-                (screen_width - group_width) * 0.5,
-                BOARD_TOP_SPACE * scale + (available_height - board_size) * 0.5,
-            ),
+            origin,
             square,
             flipped,
+            panel: Rect::new(origin.x + board_size + gap, origin.y, panel, board_size),
         }
     }
 
     /// Rectangle occupied by the right-hand panel.
     pub fn panel_rect(&self) -> Rect {
-        Rect::new(
-            self.origin.x + self.square * 8.0 + panel_gap(),
-            self.origin.y,
-            panel_width(),
-            self.square * 8.0,
-        )
+        self.panel
     }
 
     /// Computes a board with room for the editor palette below it.
@@ -189,6 +185,7 @@ impl BoardLayout {
             origin,
             square,
             flipped,
+            panel: Rect::new(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -788,11 +785,19 @@ mod tests {
         assert!(layout.origin().x >= 0.0);
         assert!(layout.origin().x + 8.0 * layout.square <= 240.0);
         assert!(layout.square >= 24.0 * scale);
+        let panel_rect = layout.panel_rect();
+        assert!(panel_rect.x >= 0.0);
+        assert!(panel_rect.y >= 0.0);
+        assert!(panel_rect.x + panel_rect.w <= 240.0);
+        assert!(panel_rect.y + panel_rect.h <= 500.0);
 
         // A size where the side-by-side layout fits keeps its centered group.
         let wide = BoardLayout::with_panel(900.0, 760.0, false, 1.0, PANEL_WIDTH, PANEL_GAP);
         assert!(wide.origin().x >= 0.0);
         assert!(wide.origin().x + 8.0 * wide.square + PANEL_GAP + PANEL_WIDTH <= 900.0);
+        let wide_panel = wide.panel_rect();
+        assert!(wide_panel.x + wide_panel.w <= 900.0);
+        assert!(wide_panel.y + wide_panel.h <= 760.0);
     }
 
     #[test]

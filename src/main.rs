@@ -645,6 +645,22 @@ async fn main() {
                     .then(|| puzzle.hint_active(now).map(square_index))
                     .flatten(),
                 menu_open,
+                moves_paused: board_move_paused(
+                    &animations,
+                    pending_reply_at,
+                    takeback_at,
+                    mode,
+                    &puzzle,
+                    now,
+                ),
+                nav_paused: !nav_allowed(
+                    &animations,
+                    pending_reply_at,
+                    takeback_at,
+                    mode,
+                    &puzzle,
+                    now,
+                ),
                 ..Snapshot::board(&game, &input, mode.code())
             },
         };

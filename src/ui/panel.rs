@@ -111,7 +111,10 @@ const CARD_GAP: f32 = 8.0;
 const NAV_HEIGHT: f32 = 40.0;
 /// Room for the prompt heading/subtitle plus the three puzzle buttons.
 const PUZZLE_BUTTONS_MIN_HEIGHT: f32 = 88.0;
+/// Room for icon, heading and subtitle.
 const CARD_HINT_MIN_HEIGHT: f32 = 60.0;
+/// Room for the header plus the navigation hint line below it.
+const CARD_NAV_HINT_MIN_HEIGHT: f32 = 74.0;
 const ALL_MODES: [Mode; 4] = [Mode::Play, Mode::Analysis, Mode::Puzzle, Mode::Editor];
 const PUZZLE_BUTTONS: [&str; 3] = ["Get a hint", "View the solution", "Next puzzle"];
 const NAV_BUTTONS: [&str; 5] = ["|<", "<", ">", ">|", "Menu"];
@@ -532,7 +535,7 @@ fn draw_prompt(
         if rect.h >= PUZZLE_BUTTONS_MIN_HEIGHT * scale {
             draw_puzzle_buttons(rect, scale, view);
         }
-    } else if prompt_header_fits(rect.h, scale) {
+    } else if rect.h >= CARD_NAV_HINT_MIN_HEIGHT * scale {
         let hint = if mode == Mode::Analysis {
             "Left/Right or ,/. step  -  Home/End jump"
         } else {
