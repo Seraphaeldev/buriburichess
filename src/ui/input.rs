@@ -378,7 +378,9 @@ impl InputState {
                 false
             }
             Some(_) if Self::own_piece_at(game, square) => {
+                // Switching selection cancels any in-flight mouse gesture.
                 self.selected = Some(square);
+                self.drag = DragState::Idle;
                 false
             }
             Some(from) => self.try_commit(game, layout, animations, from, square, now, filter),
@@ -795,6 +797,53 @@ mod tests {
         );
         assert_eq!(input.view().selected, None);
         assert_eq!(game.ply(), 0);
+    }
+
+    #[test]
+    fn activating_another_own_piece_cancels_a_pressed_gesture() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        input.on_press(&game, Some(Square::E2), layout.center(Square::E2));
+        assert!(!input.activate_square(Square::D2, &mut game, &layout, &mut animations, 1.0));
+        assert_eq!(input.view().selected, Some(Square::D2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::E4),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(game.ply(), 0);
+        assert_eq!(input.view().selected, Some(Square::D2));
+    }
+
+    #[test]
+    fn activating_another_own_piece_cancels_a_drag_gesture() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        input.selected = Some(Square::E2);
+        input.drag = DragState::Dragging { from: Square::E2 };
+        assert!(!input.activate_square(Square::D2, &mut game, &layout, &mut animations, 1.0));
+        assert_eq!(input.view().selected, Some(Square::D2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::E4),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(game.ply(), 0);
+        assert_eq!(input.view().selected, Some(Square::D2));
     }
 
     #[test]
