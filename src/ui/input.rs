@@ -641,7 +641,10 @@ impl InputState {
         capture: Option<(Piece, Square, Vec2)>,
         now: f64,
     ) {
-        animations.retire_slides_on(&[origin, landing]);
+        // En passant captures a piece on a square other than `landing`, so
+        // retire any slide ending on that captured square too.
+        let captured_square = capture.map_or(landing, |(_, square, _)| square);
+        animations.retire_slides_on(&[origin, landing, captured_square]);
         animations.push(MoveAnimation::new(piece, from, to, landing, capture, now));
     }
 
@@ -985,6 +988,45 @@ mod tests {
                 .all(|animation| animation.piece().color != PieceColor::White
                     || animation.piece().role != Role::Knight)
         );
+    }
+
+    #[test]
+    fn en_passant_retires_the_slide_on_the_captured_square() {
+        let mut game =
+            Game::from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1").expect("valid en passant FEN");
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        // The black pawn's d7-d5 slide is still in flight.
+        let black_pawn = Piece {
+            color: PieceColor::Black,
+            role: Role::Pawn,
+        };
+        animations.push(MoveAnimation::new(
+            black_pawn,
+            layout.center(Square::D7),
+            layout.center(Square::D5),
+            Square::D5,
+            None,
+            1.0,
+        ));
+
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E5,
+            Square::D6,
+            1.1,
+            &mut filter
+        ));
+        let slides: Vec<_> = animations.moves().collect();
+        assert_eq!(slides.len(), 1);
+        assert_eq!(slides[0].piece().color, PieceColor::White);
+        assert!(slides[0].covers(Square::D6));
+        assert!(slides[0].captured_frame(1.1).is_some());
     }
 
     #[test]
