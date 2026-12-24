@@ -527,6 +527,7 @@ impl InputState {
         Self::queue_move(
             animations,
             mover,
+            from,
             layout.center(from),
             layout.center(landing),
             landing,
@@ -537,6 +538,7 @@ impl InputState {
             Self::queue_move(
                 animations,
                 rook_piece,
+                rook_from,
                 layout.center(rook_from),
                 layout.center(rook_to),
                 rook_to,
@@ -579,6 +581,7 @@ impl InputState {
         Self::queue_move(
             animations,
             pending.mover,
+            pending.from,
             layout.center(pending.from),
             layout.center(pending.to),
             pending.to,
@@ -627,15 +630,18 @@ impl InputState {
         Some((game.piece_at(rook_from)?, rook_from, side.rook_to(color)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn queue_move(
         animations: &mut Animations,
         piece: Piece,
+        origin: Square,
         from: Vec2,
         to: Vec2,
         landing: Square,
         capture: Option<(Piece, Square, Vec2)>,
         now: f64,
     ) {
+        animations.retire_slides_on(&[origin, landing]);
         animations.push(MoveAnimation::new(piece, from, to, landing, capture, now));
     }
 
@@ -892,6 +898,93 @@ mod tests {
         );
         assert_eq!(game.ply_count(), before_count);
         assert_eq!(game.ply(), before_ply + 1);
+    }
+
+    #[test]
+    fn a_fast_capture_retires_the_still_sliding_pawn_animation() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E2,
+            Square::E4,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E7,
+            Square::E5,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::G1,
+            Square::F3,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::B8,
+            Square::C6,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::F3,
+            Square::E5,
+            1.0,
+            &mut filter
+        ));
+        assert_eq!(
+            animations
+                .moves()
+                .filter(|animation| animation.covers(Square::E5))
+                .count(),
+            1
+        );
+
+        // Nxe5 arrives before the Nf3-e5 slide finishes.
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::C6,
+            Square::E5,
+            1.1,
+            &mut filter
+        ));
+        let on_e5: Vec<_> = animations
+            .moves()
+            .filter(|animation| animation.covers(Square::E5))
+            .collect();
+        assert_eq!(on_e5.len(), 1);
+        assert_eq!(on_e5[0].piece().role, Role::Knight);
+        assert_eq!(on_e5[0].piece().color, PieceColor::Black);
+        assert!(on_e5[0].captured_frame(1.1).is_some());
+        assert!(
+            animations
+                .moves()
+                .all(|animation| animation.piece().color != PieceColor::White
+                    || animation.piece().role != Role::Knight)
+        );
     }
 
     #[test]
