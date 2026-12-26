@@ -115,6 +115,41 @@ mod tests {
     }
 
     #[test]
+    fn retiring_slides_on_squares_keeps_unrelated_slides() {
+        use macroquad::math::Vec2;
+        use shakmaty::Color;
+
+        let mut animations = Animations::new();
+        let piece = Piece {
+            color: Color::White,
+            role: shakmaty::Role::Pawn,
+        };
+        animations.push(MoveAnimation::new(
+            piece,
+            Vec2::ZERO,
+            Vec2::splat(10.0),
+            Square::D5,
+            Some((piece, Square::D5, Vec2::splat(10.0))),
+            1.0,
+        ));
+        animations.push(MoveAnimation::new(
+            piece,
+            Vec2::ZERO,
+            Vec2::splat(20.0),
+            Square::E4,
+            None,
+            1.0,
+        ));
+
+        // A capture on d5 must drop the still-sliding pawn (and its fade).
+        animations.retire_slides_on(&[Square::D5]);
+        let remaining: Vec<_> = animations.moves().collect();
+        assert_eq!(remaining.len(), 1);
+        assert!(animations.covers(Square::E4));
+        assert!(!animations.covers(Square::D5));
+    }
+
+    #[test]
     fn check_pulse_is_bounded_and_drives_frames() {
         let mut animations = Animations::new();
         assert!(!animations.busy(1.0));
@@ -265,6 +300,20 @@ impl Animations {
         }
         let beat = (elapsed * std::f32::consts::TAU * 2.0).sin().abs();
         Some(ease_in_out_sine(beat) * (1.0 - elapsed))
+    }
+
+    /// Retires in-flight slides ending on or capturing `squares`.
+    ///
+    /// A fast follow-up move can reuse a square before the previous slide
+    /// finishes; dropping the stale slide prevents drawing the same piece
+    /// twice (as both a slide and a capture fade, or two slides).
+    pub fn retire_slides_on(&mut self, squares: &[Square]) {
+        for slot in &mut self.moves {
+            if slot.is_some_and(|animation| squares.iter().any(|square| animation.covers(*square)))
+            {
+                *slot = None;
+            }
+        }
     }
 
     /// Retires finished animations.

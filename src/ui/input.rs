@@ -32,8 +32,16 @@ type CommitFilter<'a> = &'a mut dyn FnMut(&Game, Square, Square, Option<Role>) -
 #[derive(Clone, Copy)]
 enum DragState {
     Idle,
-    Pressed { from: Square, press: Vec2 },
-    Dragging { from: Square },
+    /// `toggle` marks a press on the already-selected piece, which clears the
+    /// selection on a stationary release but still allows dragging it.
+    Pressed {
+        from: Square,
+        press: Vec2,
+        toggle: bool,
+    },
+    Dragging {
+        from: Square,
+    },
 }
 
 /// A pawn move waiting for the player to choose its promotion piece.
@@ -197,7 +205,7 @@ impl InputState {
 
         // Movement is measured from the press itself, not the piece's center;
         // a click far from the center must not jump straight into a drag.
-        if let DragState::Pressed { from, press } = self.drag
+        if let DragState::Pressed { from, press, .. } = self.drag
             && self.pointer.distance(press) >= DRAG_THRESHOLD
         {
             self.drag = DragState::Dragging { from };
@@ -341,6 +349,11 @@ impl InputState {
         self.keyboard_focus = true;
     }
 
+    fn own_piece_at(game: &Game, square: Square) -> bool {
+        game.piece_at(square)
+            .is_some_and(|piece| piece.color == game.turn())
+    }
+
     /// Enter or Space acts on the keyboard-focused square like a click.
     fn on_activate(
         &mut self,
@@ -353,10 +366,7 @@ impl InputState {
         let square = self.focus;
         match self.selected {
             None => {
-                if game
-                    .piece_at(square)
-                    .is_some_and(|piece| piece.color == game.turn())
-                {
+                if Self::own_piece_at(game, square) {
                     self.selected = Some(square);
                 } else {
                     self.reject(square, now);
@@ -365,6 +375,12 @@ impl InputState {
             }
             Some(from) if from == square => {
                 self.clear();
+                false
+            }
+            Some(_) if Self::own_piece_at(game, square) => {
+                // Switching selection cancels any in-flight mouse gesture.
+                self.selected = Some(square);
+                self.drag = DragState::Idle;
                 false
             }
             Some(from) => self.try_commit(game, layout, animations, from, square, now, filter),
@@ -378,18 +394,24 @@ impl InputState {
         };
 
         if self.selected == Some(square) {
-            // Clicking the selected piece again clears the selection.
-            self.clear();
+            // A stationary click clears the selection; dragging still moves it.
+            self.drag = DragState::Pressed {
+                from: square,
+                press: pointer,
+                toggle: true,
+            };
             return;
         }
 
         let from = match self.selected {
+            Some(_) if Self::own_piece_at(game, square) => {
+                // Switching to another own piece starts the drag from there.
+                self.selected = Some(square);
+                square
+            }
             Some(from) => from,
             None => {
-                let is_own_piece = game
-                    .piece_at(square)
-                    .is_some_and(|piece| piece.color == game.turn());
-                if !is_own_piece {
+                if !Self::own_piece_at(game, square) {
                     self.clear();
                     return;
                 }
@@ -401,6 +423,7 @@ impl InputState {
         self.drag = DragState::Pressed {
             from,
             press: pointer,
+            toggle: false,
         };
     }
 
@@ -415,18 +438,25 @@ impl InputState {
     ) -> bool {
         let drag = self.drag;
         self.drag = DragState::Idle;
-        let (DragState::Pressed { from, .. } | DragState::Dragging { from }) = drag else {
-            return false;
+        let (from, toggle) = match drag {
+            DragState::Pressed { from, toggle, .. } => (from, toggle),
+            DragState::Dragging { from } => (from, false),
+            DragState::Idle => return false,
         };
 
         let Some(to) = hovered else {
-            if matches!(drag, DragState::Pressed { .. }) {
+            if matches!(drag, DragState::Pressed { .. }) && !toggle {
                 self.selected = Some(from);
             } else {
                 self.selected = None;
             }
             return false;
         };
+
+        if toggle && to == from {
+            self.selected = None;
+            return false;
+        }
 
         self.try_commit(game, layout, animations, from, to, now, filter)
     }
@@ -497,6 +527,7 @@ impl InputState {
         Self::queue_move(
             animations,
             mover,
+            from,
             layout.center(from),
             layout.center(landing),
             landing,
@@ -507,6 +538,7 @@ impl InputState {
             Self::queue_move(
                 animations,
                 rook_piece,
+                rook_from,
                 layout.center(rook_from),
                 layout.center(rook_to),
                 rook_to,
@@ -549,6 +581,7 @@ impl InputState {
         Self::queue_move(
             animations,
             pending.mover,
+            pending.from,
             layout.center(pending.from),
             layout.center(pending.to),
             pending.to,
@@ -597,15 +630,21 @@ impl InputState {
         Some((game.piece_at(rook_from)?, rook_from, side.rook_to(color)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn queue_move(
         animations: &mut Animations,
         piece: Piece,
+        origin: Square,
         from: Vec2,
         to: Vec2,
         landing: Square,
         capture: Option<(Piece, Square, Vec2)>,
         now: f64,
     ) {
+        // En passant captures a piece on a square other than `landing`, so
+        // retire any slide ending on that captured square too.
+        let captured_square = capture.map_or(landing, |(_, square, _)| square);
+        animations.retire_slides_on(&[origin, landing, captured_square]);
         animations.push(MoveAnimation::new(piece, from, to, landing, capture, now));
     }
 
@@ -691,6 +730,149 @@ mod tests {
     }
 
     #[test]
+    fn clicking_another_own_piece_switches_selection() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        input.on_press(&game, Some(Square::E2), layout.center(Square::E2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::E2),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(input.view().selected, Some(Square::E2));
+
+        // Clicking d2 must switch to d2, not try to move e2 onto d2.
+        input.on_press(&game, Some(Square::D2), layout.center(Square::D2));
+        assert_eq!(input.view().selected, Some(Square::D2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::D2),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(input.view().selected, Some(Square::D2));
+        assert_eq!(game.ply(), 0);
+
+        // Pressing the selected piece and releasing on a destination moves it.
+        input.on_press(&game, Some(Square::D2), layout.center(Square::D2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::D4),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(game.ply(), 1);
+        assert_eq!(input.view().selected, None);
+    }
+
+    #[test]
+    fn stationary_click_on_the_selected_piece_clears_it() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        input.on_press(&game, Some(Square::E2), layout.center(Square::E2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::E2),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(input.view().selected, Some(Square::E2));
+
+        input.on_press(&game, Some(Square::E2), layout.center(Square::E2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::E2),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(input.view().selected, None);
+        assert_eq!(game.ply(), 0);
+    }
+
+    #[test]
+    fn activating_another_own_piece_cancels_a_pressed_gesture() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        input.on_press(&game, Some(Square::E2), layout.center(Square::E2));
+        assert!(!input.activate_square(Square::D2, &mut game, &layout, &mut animations, 1.0));
+        assert_eq!(input.view().selected, Some(Square::D2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::E4),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(game.ply(), 0);
+        assert_eq!(input.view().selected, Some(Square::D2));
+    }
+
+    #[test]
+    fn activating_another_own_piece_cancels_a_drag_gesture() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        input.selected = Some(Square::E2);
+        input.drag = DragState::Dragging { from: Square::E2 };
+        assert!(!input.activate_square(Square::D2, &mut game, &layout, &mut animations, 1.0));
+        assert_eq!(input.view().selected, Some(Square::D2));
+        input.on_release(
+            &mut game,
+            &layout,
+            &mut animations,
+            Some(Square::E4),
+            1.0,
+            &mut filter,
+        );
+        assert_eq!(game.ply(), 0);
+        assert_eq!(input.view().selected, Some(Square::D2));
+    }
+
+    #[test]
+    fn activating_another_own_piece_switches_selection() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+
+        assert!(!input.activate_square(Square::E2, &mut game, &layout, &mut animations, 1.0));
+        assert_eq!(input.view().selected, Some(Square::E2));
+        assert!(!input.activate_square(Square::D2, &mut game, &layout, &mut animations, 1.0));
+        assert_eq!(input.view().selected, Some(Square::D2));
+        assert_eq!(game.ply(), 0);
+        assert!(!input.activate_square(Square::D4, &mut game, &layout, &mut animations, 1.0));
+        assert_eq!(game.ply(), 1);
+        assert_eq!(input.view().selected, None);
+    }
+
+    #[test]
     fn replacing_a_move_after_go_back_advances_the_current_ply() {
         let mut game = Game::new();
         let layout = BoardLayout::new_oriented(900.0, 760.0, false);
@@ -719,6 +901,132 @@ mod tests {
         );
         assert_eq!(game.ply_count(), before_count);
         assert_eq!(game.ply(), before_ply + 1);
+    }
+
+    #[test]
+    fn a_fast_capture_retires_the_still_sliding_pawn_animation() {
+        let mut game = Game::new();
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E2,
+            Square::E4,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E7,
+            Square::E5,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::G1,
+            Square::F3,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::B8,
+            Square::C6,
+            1.0,
+            &mut filter
+        ));
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::F3,
+            Square::E5,
+            1.0,
+            &mut filter
+        ));
+        assert_eq!(
+            animations
+                .moves()
+                .filter(|animation| animation.covers(Square::E5))
+                .count(),
+            1
+        );
+
+        // Nxe5 arrives before the Nf3-e5 slide finishes.
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::C6,
+            Square::E5,
+            1.1,
+            &mut filter
+        ));
+        let on_e5: Vec<_> = animations
+            .moves()
+            .filter(|animation| animation.covers(Square::E5))
+            .collect();
+        assert_eq!(on_e5.len(), 1);
+        assert_eq!(on_e5[0].piece().role, Role::Knight);
+        assert_eq!(on_e5[0].piece().color, PieceColor::Black);
+        assert!(on_e5[0].captured_frame(1.1).is_some());
+        assert!(
+            animations
+                .moves()
+                .all(|animation| animation.piece().color != PieceColor::White
+                    || animation.piece().role != Role::Knight)
+        );
+    }
+
+    #[test]
+    fn en_passant_retires_the_slide_on_the_captured_square() {
+        let mut game =
+            Game::from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1").expect("valid en passant FEN");
+        let layout = BoardLayout::new_oriented(900.0, 760.0, false);
+        let mut animations = Animations::new();
+        let mut input = InputState::new();
+        let mut filter = |_: &Game, _: Square, _: Square, _: Option<Role>| CommitOutcome::Allow;
+
+        // The black pawn's d7-d5 slide is still in flight.
+        let black_pawn = Piece {
+            color: PieceColor::Black,
+            role: Role::Pawn,
+        };
+        animations.push(MoveAnimation::new(
+            black_pawn,
+            layout.center(Square::D7),
+            layout.center(Square::D5),
+            Square::D5,
+            None,
+            1.0,
+        ));
+
+        assert!(!input.try_commit(
+            &mut game,
+            &layout,
+            &mut animations,
+            Square::E5,
+            Square::D6,
+            1.1,
+            &mut filter
+        ));
+        let slides: Vec<_> = animations.moves().collect();
+        assert_eq!(slides.len(), 1);
+        assert_eq!(slides[0].piece().color, PieceColor::White);
+        assert!(slides[0].covers(Square::D6));
+        assert!(slides[0].captured_frame(1.1).is_some());
     }
 
     #[test]

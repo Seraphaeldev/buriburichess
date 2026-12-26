@@ -3,7 +3,7 @@
 
 use macroquad::color::{Color, WHITE};
 use macroquad::math::{Rect, Vec2};
-use macroquad::shapes::{draw_circle, draw_rectangle, draw_rectangle_lines};
+use macroquad::shapes::{draw_circle, draw_circle_lines, draw_rectangle, draw_rectangle_lines};
 use macroquad::texture::{DrawTextureParams, draw_texture_ex};
 use shakmaty::{Color as PieceColor, File, Piece, Rank, Role, Square};
 
@@ -358,6 +358,13 @@ impl BoardLayout {
             self.draw_promotion(sprites, square, color, scale);
         }
         self.draw_pieces(game, sprites, hidden, animations, now);
+        // Capture rings go above the pieces so they remain visible on occupied
+        // target squares; empty-target dots stay below.
+        if let Some(square) = view.selected
+            && view.promotion.is_none()
+        {
+            self.draw_capture_rings(game, square);
+        }
     }
 
     /// Draws pieces in their settled positions, including in-flight slides.
@@ -493,8 +500,25 @@ impl BoardLayout {
 
     fn draw_legal_moves(&self, game: &Game, from: Square) {
         for target in game.legal_targets(from) {
-            let center = self.center(target);
-            draw_circle(center.x, center.y, self.square * 0.12, theme::LEGAL);
+            if game.piece_at(target).is_none() {
+                let center = self.center(target);
+                draw_circle(center.x, center.y, self.square * 0.12, theme::LEGAL);
+            }
+        }
+    }
+
+    fn draw_capture_rings(&self, game: &Game, from: Square) {
+        for target in game.legal_targets(from) {
+            if game.piece_at(target).is_some() {
+                let center = self.center(target);
+                draw_circle_lines(
+                    center.x,
+                    center.y,
+                    self.square * 0.42,
+                    self.square * 0.08,
+                    theme::LEGAL,
+                );
+            }
         }
     }
 
