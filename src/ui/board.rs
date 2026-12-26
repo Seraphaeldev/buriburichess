@@ -92,15 +92,19 @@ impl BoardLayout {
         // board so controls remain reachable on narrow windows.
         if screen_width < margins + 8.0 * 24.0 * scale {
             let panel_h = (160.0 * scale).min((screen_height * 0.38).max(120.0 * scale));
-            let bottom = panel_h + gap + BOARD_MARGIN * scale;
+            // Reserve a strip below the board for the bottom promotion picker
+            // so the stacked panel never covers its pieces or key labels.
+            let picker_strip = (48.0 * scale).max(36.0);
+            let bottom = panel_h + gap + BOARD_MARGIN * scale + picker_strip;
             let board = Self::with_space(screen_width, screen_height, flipped, 0.0, bottom);
             let board_bottom = board.origin.y + board.square * 8.0;
+            let panel_y =
+                (board_bottom + gap + picker_strip).min((screen_height - panel_h).max(0.0));
             let panel_rect = Rect::new(
                 BOARD_MARGIN * scale,
-                (board_bottom + gap).min((screen_height - panel_h).max(0.0)),
+                panel_y,
                 (screen_width - 2.0 * BOARD_MARGIN * scale).max(8.0),
-                (screen_height - (board_bottom + gap) - BOARD_MARGIN * scale)
-                    .clamp(80.0 * scale, panel_h),
+                (screen_height - panel_y - BOARD_MARGIN * scale).clamp(80.0 * scale, panel_h),
             );
             return Self {
                 panel: panel_rect,
@@ -626,6 +630,40 @@ mod tests {
                         rect.y + rect.h <= layout.origin.y
                             || rect.y >= layout.origin.y + 8.0 * layout.square,
                         "{to} choice {index} overlaps the board",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn promotion_choices_do_not_overlap_the_stacked_panel() {
+        let sizes: [(f32, f32); 5] = [
+            (240.0, 500.0),
+            (320.0, 480.0),
+            (400.0, 600.0),
+            (400.0, 300.0),
+            (900.0, 760.0),
+        ];
+        for (width, height) in sizes {
+            let scale = (width / 900.0).min(height / 760.0).clamp(0.8, 2.0);
+            let panel = (PANEL_WIDTH * scale).min(340.0);
+            let gap = PANEL_GAP * scale;
+            let layout = BoardLayout::with_panel(width, height, false, scale, panel, gap);
+            let panel_rect = layout.panel_rect();
+            for to in [Square::E8, Square::E1] {
+                for index in 0..PROMOTION_ROLES.len() {
+                    let rect = layout.promotion_choice(to, index, scale);
+                    // draw_promotion pads each choice by 5px on all sides.
+                    let padded =
+                        Rect::new(rect.x - 5.0, rect.y - 5.0, rect.w + 10.0, rect.h + 10.0);
+                    let overlaps = padded.x < panel_rect.x + panel_rect.w
+                        && padded.x + padded.w > panel_rect.x
+                        && padded.y < panel_rect.y + panel_rect.h
+                        && padded.y + padded.h > panel_rect.y;
+                    assert!(
+                        !overlaps,
+                        "{to} choice {index} at {width}x{height} overlaps the panel",
                     );
                 }
             }
