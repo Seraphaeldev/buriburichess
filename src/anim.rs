@@ -78,101 +78,6 @@ impl SplashTween {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splash_finishes_after_its_duration() {
-        let tween = SplashTween::new(10.0);
-        assert!(!tween.finished(11.9));
-        assert!(tween.finished(12.0));
-    }
-
-    #[test]
-    fn wiggle_stays_within_three_degrees_and_loops() {
-        let tween = SplashTween::new(0.0);
-        let limit = SPLASH_WIGGLE_DEGREES.to_radians();
-        for step in 0..=180 {
-            let now = step as f64 * SPLASH_WIGGLE_PERIOD as f64 / 180.0;
-            assert!(tween.wiggle_radians(now) <= limit + f32::EPSILON);
-            assert!(tween.wiggle_radians(now) >= -limit - f32::EPSILON);
-        }
-        assert!(tween.wiggle_radians(0.0).abs() < 1e-6);
-        assert!(tween.wiggle_radians(SPLASH_WIGGLE_PERIOD as f64).abs() < 1e-4);
-    }
-
-    #[test]
-    fn pulses_and_wordmark_fade_stay_normalized() {
-        let tween = SplashTween::new(0.0);
-        for step in 0..=200 {
-            let now = step as f64 * SPLASH_DURATION as f64 / 200.0;
-            assert!((0.0..=1.0).contains(&tween.shake_pulse(now)));
-            assert!((0.0..=1.0).contains(&tween.wordmark_alpha(now)));
-        }
-        assert!(tween.wordmark_alpha(0.0) < 0.01);
-        assert!(tween.wordmark_alpha(SPLASH_DURATION as f64) > 0.99);
-    }
-
-    #[test]
-    fn retiring_slides_on_squares_keeps_unrelated_slides() {
-        use macroquad::math::Vec2;
-        use shakmaty::Color;
-
-        let mut animations = Animations::new();
-        let piece = Piece {
-            color: Color::White,
-            role: shakmaty::Role::Pawn,
-        };
-        animations.push(MoveAnimation::new(
-            piece,
-            Vec2::ZERO,
-            Vec2::splat(10.0),
-            Square::D5,
-            Some((piece, Square::D5, Vec2::splat(10.0))),
-            1.0,
-        ));
-        animations.push(MoveAnimation::new(
-            piece,
-            Vec2::ZERO,
-            Vec2::splat(20.0),
-            Square::E4,
-            None,
-            1.0,
-        ));
-
-        // A capture on d5 must drop the still-sliding pawn (and its fade).
-        animations.retire_slides_on(&[Square::D5]);
-        let remaining: Vec<_> = animations.moves().collect();
-        assert_eq!(remaining.len(), 1);
-        assert!(animations.covers(Square::E4));
-        assert!(!animations.covers(Square::D5));
-    }
-
-    #[test]
-    fn check_pulse_is_bounded_and_drives_frames() {
-        let mut animations = Animations::new();
-        assert!(!animations.busy(1.0));
-        assert_eq!(animations.check_pulse(1.0), None);
-
-        animations.check(1.0);
-        assert!(animations.busy(1.0));
-        for step in 0..90 {
-            let now = 1.0 + step as f64 * CHECK_DURATION as f64 / 90.0;
-            assert_eq!(
-                animations
-                    .check_pulse(now)
-                    .map(|pulse| (0.0..=1.0).contains(&pulse)),
-                Some(true),
-                "pulse outside 0..1 at step {step}"
-            );
-        }
-        animations.update(1.0 + CHECK_DURATION as f64);
-        assert!(!animations.busy(2.0));
-        assert_eq!(animations.check_pulse(2.0), None);
-    }
-}
-
 /// One in-flight move animation.
 #[derive(Clone, Copy)]
 pub struct MoveAnimation {
@@ -377,5 +282,100 @@ impl Animations {
         } else {
             ((1.0 - t) / 0.85).clamp(0.0, 1.0)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splash_finishes_after_its_duration() {
+        let tween = SplashTween::new(10.0);
+        assert!(!tween.finished(11.9));
+        assert!(tween.finished(12.0));
+    }
+
+    #[test]
+    fn wiggle_stays_within_three_degrees_and_loops() {
+        let tween = SplashTween::new(0.0);
+        let limit = SPLASH_WIGGLE_DEGREES.to_radians();
+        for step in 0..=180 {
+            let now = step as f64 * SPLASH_WIGGLE_PERIOD as f64 / 180.0;
+            assert!(tween.wiggle_radians(now) <= limit + f32::EPSILON);
+            assert!(tween.wiggle_radians(now) >= -limit - f32::EPSILON);
+        }
+        assert!(tween.wiggle_radians(0.0).abs() < 1e-6);
+        assert!(tween.wiggle_radians(SPLASH_WIGGLE_PERIOD as f64).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pulses_and_wordmark_fade_stay_normalized() {
+        let tween = SplashTween::new(0.0);
+        for step in 0..=200 {
+            let now = step as f64 * SPLASH_DURATION as f64 / 200.0;
+            assert!((0.0..=1.0).contains(&tween.shake_pulse(now)));
+            assert!((0.0..=1.0).contains(&tween.wordmark_alpha(now)));
+        }
+        assert!(tween.wordmark_alpha(0.0) < 0.01);
+        assert!(tween.wordmark_alpha(SPLASH_DURATION as f64) > 0.99);
+    }
+
+    #[test]
+    fn retiring_slides_on_squares_keeps_unrelated_slides() {
+        use macroquad::math::Vec2;
+        use shakmaty::Color;
+
+        let mut animations = Animations::new();
+        let piece = Piece {
+            color: Color::White,
+            role: shakmaty::Role::Pawn,
+        };
+        animations.push(MoveAnimation::new(
+            piece,
+            Vec2::ZERO,
+            Vec2::splat(10.0),
+            Square::D5,
+            Some((piece, Square::D5, Vec2::splat(10.0))),
+            1.0,
+        ));
+        animations.push(MoveAnimation::new(
+            piece,
+            Vec2::ZERO,
+            Vec2::splat(20.0),
+            Square::E4,
+            None,
+            1.0,
+        ));
+
+        // A capture on d5 must drop the still-sliding pawn (and its fade).
+        animations.retire_slides_on(&[Square::D5]);
+        let remaining: Vec<_> = animations.moves().collect();
+        assert_eq!(remaining.len(), 1);
+        assert!(animations.covers(Square::E4));
+        assert!(!animations.covers(Square::D5));
+    }
+
+    #[test]
+    fn check_pulse_is_bounded_and_drives_frames() {
+        let mut animations = Animations::new();
+        assert!(!animations.busy(1.0));
+        assert_eq!(animations.check_pulse(1.0), None);
+
+        animations.check(1.0);
+        assert!(animations.busy(1.0));
+        for step in 0..90 {
+            let now = 1.0 + step as f64 * CHECK_DURATION as f64 / 90.0;
+            assert_eq!(
+                animations
+                    .check_pulse(now)
+                    .map(|pulse| (0.0..=1.0).contains(&pulse)),
+                Some(true),
+                "pulse outside 0..1 at step {step}"
+            );
+        }
+        animations.update(1.0 + CHECK_DURATION as f64);
+        assert!(!animations.busy(2.0));
+        assert_eq!(animations.check_pulse(2.0), None);
     }
 }
