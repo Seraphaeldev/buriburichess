@@ -9,14 +9,6 @@ pub const MOVE_DURATION: f32 = 0.26;
 pub const SHAKE_DURATION: f32 = 0.36;
 /// Length of the checked king's highlight pulse.
 pub const CHECK_DURATION: f32 = 0.9;
-/// Time the splash is shown before it hands over to the title menu.
-pub const SPLASH_DURATION: f32 = 2.0;
-/// One full wiggle loop of the splash mascot.
-pub const SPLASH_WIGGLE_PERIOD: f32 = 1.8;
-/// Mascot rotation amplitude, in degrees, to either side of upright.
-pub const SPLASH_WIGGLE_DEGREES: f32 = 3.0;
-/// Length of the fade from splash to title, and from title to the game.
-pub const SCREEN_FADE: f32 = 0.35;
 
 const MAX_MOVES: usize = 8;
 
@@ -29,53 +21,6 @@ pub fn ease_out_cubic(t: f32) -> f32 {
 /// Smooth sine ease: accelerates and decelerates symmetrically.
 pub fn ease_in_out_sine(t: f32) -> f32 {
     0.5 - 0.5 * (std::f32::consts::PI * t.clamp(0.0, 1.0)).cos()
-}
-
-/// Splash timeline. All values are pure functions of `now`, so the frame loop
-/// owns no animation state and draws only while the splash is on screen.
-#[derive(Clone, Copy)]
-pub struct SplashTween {
-    born: f64,
-}
-
-impl SplashTween {
-    /// Starts a splash timeline at `now`.
-    pub fn new(now: f64) -> Self {
-        Self { born: now }
-    }
-
-    /// Seconds since the splash appeared.
-    pub fn elapsed(&self, now: f64) -> f32 {
-        (now - self.born) as f32
-    }
-
-    /// True once the splash has been on screen for `SPLASH_DURATION` seconds.
-    pub fn finished(&self, now: f64) -> bool {
-        self.elapsed(now) >= SPLASH_DURATION
-    }
-
-    /// Mascot tilt in radians: ±`SPLASH_WIGGLE_DEGREES` on a 1.8 s loop.
-    pub fn wiggle_radians(&self, now: f64) -> f32 {
-        let phase = self.elapsed(now) / SPLASH_WIGGLE_PERIOD;
-        SPLASH_WIGGLE_DEGREES.to_radians() * (phase * std::f32::consts::TAU).sin()
-    }
-
-    /// 0..1 pulse for the coral shake lines, twice per wiggle loop.
-    pub fn shake_pulse(&self, now: f64) -> f32 {
-        let half = SPLASH_WIGGLE_PERIOD * 0.5;
-        let phase = (self.elapsed(now) % half) / half;
-        let ping_pong = if phase < 0.5 {
-            phase * 2.0
-        } else {
-            (1.0 - phase) * 2.0
-        };
-        ease_in_out_sine(ping_pong)
-    }
-
-    /// 0..1 fade-in of the wordmark underneath the mascot.
-    pub fn wordmark_alpha(&self, now: f64) -> f32 {
-        ease_out_cubic((self.elapsed(now) - 0.25) / 0.85)
-    }
 }
 
 /// One in-flight move animation.
@@ -288,38 +233,6 @@ impl Animations {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splash_finishes_after_its_duration() {
-        let tween = SplashTween::new(10.0);
-        assert!(!tween.finished(11.9));
-        assert!(tween.finished(12.0));
-    }
-
-    #[test]
-    fn wiggle_stays_within_three_degrees_and_loops() {
-        let tween = SplashTween::new(0.0);
-        let limit = SPLASH_WIGGLE_DEGREES.to_radians();
-        for step in 0..=180 {
-            let now = step as f64 * SPLASH_WIGGLE_PERIOD as f64 / 180.0;
-            assert!(tween.wiggle_radians(now) <= limit + f32::EPSILON);
-            assert!(tween.wiggle_radians(now) >= -limit - f32::EPSILON);
-        }
-        assert!(tween.wiggle_radians(0.0).abs() < 1e-6);
-        assert!(tween.wiggle_radians(SPLASH_WIGGLE_PERIOD as f64).abs() < 1e-4);
-    }
-
-    #[test]
-    fn pulses_and_wordmark_fade_stay_normalized() {
-        let tween = SplashTween::new(0.0);
-        for step in 0..=200 {
-            let now = step as f64 * SPLASH_DURATION as f64 / 200.0;
-            assert!((0.0..=1.0).contains(&tween.shake_pulse(now)));
-            assert!((0.0..=1.0).contains(&tween.wordmark_alpha(now)));
-        }
-        assert!(tween.wordmark_alpha(0.0) < 0.01);
-        assert!(tween.wordmark_alpha(SPLASH_DURATION as f64) > 0.99);
-    }
 
     #[test]
     fn retiring_slides_on_squares_keeps_unrelated_slides() {

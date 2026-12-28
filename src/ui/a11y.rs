@@ -20,7 +20,6 @@ use macroquad::miniquad::window::schedule_update;
 use shakmaty::{Color, File, Rank, Role as PieceRole, Square};
 
 const ROOT: u64 = 1;
-const PROMPT: u64 = 10;
 const STATUS: u64 = 11;
 const HINT: u64 = 12;
 const GRID: u64 = 13;
@@ -46,10 +45,6 @@ fn local_id(node: u64) -> u64 {
     node & 0xFFFF_FFFF
 }
 
-const SCREEN_SPLASH: u8 = 0;
-const SCREEN_TITLE: u8 = 1;
-const SCREEN_GAME: u8 = 2;
-
 pub const MODE_PLAY: u8 = 0;
 pub const MODE_ANALYSIS: u8 = 1;
 pub const MODE_EDITOR: u8 = 2;
@@ -69,8 +64,6 @@ const PROMOTION_NAMES: [&str; 4] = ["Queen", "Rook", "Bishop", "Knight"];
 /// input state the keyboard drives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Continue past the splash or title screen.
-    Dismiss,
     /// Act on a board square, indexed rank 1 first, file a first.
     Square(u8),
     /// Pick one of the four promotion pieces, in [`PROMOTION_ROLES`] order.
@@ -107,7 +100,6 @@ pub struct Snapshot {
     /// Context generation; bumped on mode or puzzle changes so commands issued
     /// against an earlier accessibility tree cannot act on the new one.
     pub epoch: u64,
-    pub screen: u8,
     /// 0 = none, 1 = white, 2 = black.
     pub turn: u8,
     /// Per-square (colour, role) codes; 0,0 means empty.
@@ -143,7 +135,6 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             epoch: 1,
-            screen: 0,
             turn: 0,
             pieces: [(0, 0); 64],
             selected: None,
@@ -168,22 +159,9 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
-    /// A splash or title snapshot; those screens expose one control.
-    pub fn first_run(is_splash: bool) -> Self {
-        Self {
-            screen: if is_splash {
-                SCREEN_SPLASH
-            } else {
-                SCREEN_TITLE
-            },
-            ..Self::default()
-        }
-    }
-
     /// A board snapshot built from the game and input state.
     pub fn board(game: &crate::game::Game, input: &super::input::InputState, mode: u8) -> Self {
         let mut snapshot = Self {
-            screen: SCREEN_GAME,
             turn: match game.turn() {
                 Color::White => 1,
                 Color::Black => 2,
@@ -454,7 +432,6 @@ fn command_for_request(shared: &Shared, request: ActionRequest) -> Option<(u64, 
 fn action_to_command(node: u64) -> Option<Command> {
     let node = local_id(node);
     match node {
-        PROMPT => Some(Command::Dismiss),
         RESTART => Some(Command::Restart),
         id if (SQUARE_BASE..SQUARE_BASE + 64).contains(&id) => {
             Some(Command::Square((id - SQUARE_BASE) as u8))
@@ -499,162 +476,149 @@ fn build_tree(snapshot: &Snapshot) -> TreeUpdate {
     root.set_label("buriburichess");
 
     let mut focus = id(ROOT);
-    if snapshot.screen == SCREEN_GAME {
-        let mut status = Node::new(Role::Status);
-        status.set_label(status_text(snapshot));
-        root.push_child(id(STATUS));
-        nodes.push((id(STATUS), status));
+    let mut status = Node::new(Role::Status);
+    status.set_label(status_text(snapshot));
+    root.push_child(id(STATUS));
+    nodes.push((id(STATUS), status));
 
-        let mut hint = Node::new(Role::Label);
-        hint.set_value(hint_text(snapshot));
-        root.push_child(id(HINT));
-        nodes.push((id(HINT), hint));
+    let mut hint = Node::new(Role::Label);
+    hint.set_value(hint_text(snapshot));
+    root.push_child(id(HINT));
+    nodes.push((id(HINT), hint));
 
-        let mut grid = Node::new(Role::Group);
-        grid.set_label("Chess board");
-        for rank_index in (0..8u8).rev() {
-            for file_index in 0..8u8 {
-                let index = rank_index * 8 + file_index;
-                let mut square = Node::new(Role::Button);
-                square.set_label(square_label(snapshot, index));
-                let description = square_description(snapshot, index);
-                if !description.is_empty() {
-                    square.set_description(description);
-                }
-                if snapshot.selected == Some(index) {
-                    square.set_selected(true);
-                }
-                // Board clicks are suspended while a promotion is pending or
-                // board interaction is temporarily paused (turn/reply/takeback).
-                if snapshot.promotion.is_none()
-                    && !snapshot.moves_paused
-                    && snapshot.mode != MODE_EDITOR
-                {
-                    square.add_action(Action::Click);
-                }
-                let square_id = id(SQUARE_BASE + index as u64);
-                grid.push_child(square_id);
-                nodes.push((square_id, square));
-                if snapshot.focus == Some(index) {
-                    focus = square_id;
-                }
+    let mut grid = Node::new(Role::Group);
+    grid.set_label("Chess board");
+    for rank_index in (0..8u8).rev() {
+        for file_index in 0..8u8 {
+            let index = rank_index * 8 + file_index;
+            let mut square = Node::new(Role::Button);
+            square.set_label(square_label(snapshot, index));
+            let description = square_description(snapshot, index);
+            if !description.is_empty() {
+                square.set_description(description);
+            }
+            if snapshot.selected == Some(index) {
+                square.set_selected(true);
+            }
+            // Board clicks are suspended while a promotion is pending or
+            // board interaction is temporarily paused (turn/reply/takeback).
+            if snapshot.promotion.is_none()
+                && !snapshot.moves_paused
+                && snapshot.mode != MODE_EDITOR
+            {
+                square.add_action(Action::Click);
+            }
+            let square_id = id(SQUARE_BASE + index as u64);
+            grid.push_child(square_id);
+            nodes.push((square_id, square));
+            if snapshot.focus == Some(index) {
+                focus = square_id;
             }
         }
-        root.push_child(id(GRID));
-        nodes.push((id(GRID), grid));
+    }
+    root.push_child(id(GRID));
+    nodes.push((id(GRID), grid));
 
-        if let Some((_to, color)) = snapshot.promotion {
-            let mut group = Node::new(Role::Group);
-            group.set_label(format!("Promote the {} pawn", color_name(color)));
-            for (index, name) in PROMOTION_NAMES.iter().enumerate() {
-                let mut choice = Node::new(Role::Button);
-                choice.set_label(format!("{name} ({})", index + 1));
-                choice.add_action(Action::Click);
-                let choice_id = id(PROMOTION_BASE + index as u64);
-                group.push_child(choice_id);
-                nodes.push((choice_id, choice));
-            }
-            let mut cancel = Node::new(Role::Button);
-            cancel.set_label("Cancel promotion (Esc)");
-            cancel.add_action(Action::Click);
-            group.push_child(id(PROMOTION_CANCEL));
-            nodes.push((id(PROMOTION_CANCEL), cancel));
-            root.push_child(id(PROMOTION_GROUP));
-            nodes.push((id(PROMOTION_GROUP), group));
-            focus = id(PROMOTION_BASE);
+    if let Some((_to, color)) = snapshot.promotion {
+        let mut group = Node::new(Role::Group);
+        group.set_label(format!("Promote the {} pawn", color_name(color)));
+        for (index, name) in PROMOTION_NAMES.iter().enumerate() {
+            let mut choice = Node::new(Role::Button);
+            choice.set_label(format!("{name} ({})", index + 1));
+            choice.add_action(Action::Click);
+            let choice_id = id(PROMOTION_BASE + index as u64);
+            group.push_child(choice_id);
+            nodes.push((choice_id, choice));
         }
+        let mut cancel = Node::new(Role::Button);
+        cancel.set_label("Cancel promotion (Esc)");
+        cancel.add_action(Action::Click);
+        group.push_child(id(PROMOTION_CANCEL));
+        nodes.push((id(PROMOTION_CANCEL), cancel));
+        root.push_child(id(PROMOTION_GROUP));
+        nodes.push((id(PROMOTION_GROUP), group));
+        focus = id(PROMOTION_BASE);
+    }
 
-        let nav_labels = [
-            "First move",
-            "Previous move",
-            "Next move",
-            "Last move",
-            "Menu",
-        ];
-        let nav_enabled = [
-            nav_history_enabled(snapshot),
-            nav_history_enabled(snapshot),
-            nav_history_enabled(snapshot),
-            nav_history_enabled(snapshot),
+    let nav_labels = [
+        "First move",
+        "Previous move",
+        "Next move",
+        "Last move",
+        "Menu",
+    ];
+    let nav_enabled = [
+        nav_history_enabled(snapshot),
+        nav_history_enabled(snapshot),
+        nav_history_enabled(snapshot),
+        nav_history_enabled(snapshot),
+        true,
+    ];
+    let mut nav_group = Node::new(Role::Group);
+    nav_group.set_label("Move list navigation");
+    for (index, label) in nav_labels.iter().enumerate() {
+        let mut button = Node::new(Role::Button);
+        button.set_label(*label);
+        if nav_enabled[index] {
+            button.add_action(Action::Click);
+        }
+        let button_id = id(NAV_BASE + index as u64);
+        nav_group.push_child(button_id);
+        nodes.push((button_id, button));
+    }
+    root.push_child(id(NAV_GROUP));
+    nodes.push((id(NAV_GROUP), nav_group));
+
+    if snapshot.mode == MODE_PUZZLE {
+        let puzzle_labels = ["Get a hint", "View the solution", "Next puzzle"];
+        let puzzle_enabled = [
+            snapshot.puzzle_status == PUZZLE_YOUR_TURN,
+            snapshot.puzzle_status != PUZZLE_SOLUTION,
             true,
         ];
-        let mut nav_group = Node::new(Role::Group);
-        nav_group.set_label("Move list navigation");
-        for (index, label) in nav_labels.iter().enumerate() {
+        let mut puzzle_group = Node::new(Role::Group);
+        puzzle_group.set_label("Puzzle controls");
+        for (index, label) in puzzle_labels.iter().enumerate() {
             let mut button = Node::new(Role::Button);
             button.set_label(*label);
-            if nav_enabled[index] {
+            if puzzle_enabled[index] {
                 button.add_action(Action::Click);
             }
-            let button_id = id(NAV_BASE + index as u64);
-            nav_group.push_child(button_id);
+            let button_id = id(PUZZLE_BASE + index as u64);
+            puzzle_group.push_child(button_id);
             nodes.push((button_id, button));
         }
-        root.push_child(id(NAV_GROUP));
-        nodes.push((id(NAV_GROUP), nav_group));
-
-        if snapshot.mode == MODE_PUZZLE {
-            let puzzle_labels = ["Get a hint", "View the solution", "Next puzzle"];
-            let puzzle_enabled = [
-                snapshot.puzzle_status == PUZZLE_YOUR_TURN,
-                snapshot.puzzle_status != PUZZLE_SOLUTION,
-                true,
-            ];
-            let mut puzzle_group = Node::new(Role::Group);
-            puzzle_group.set_label("Puzzle controls");
-            for (index, label) in puzzle_labels.iter().enumerate() {
-                let mut button = Node::new(Role::Button);
-                button.set_label(*label);
-                if puzzle_enabled[index] {
-                    button.add_action(Action::Click);
-                }
-                let button_id = id(PUZZLE_BASE + index as u64);
-                puzzle_group.push_child(button_id);
-                nodes.push((button_id, button));
-            }
-            root.push_child(id(PUZZLE_GROUP));
-            nodes.push((id(PUZZLE_GROUP), puzzle_group));
-        }
-
-        if snapshot.menu_open {
-            let mut menu_group = Node::new(Role::Group);
-            menu_group.set_label("Mode menu");
-            for (index, label) in ["Play", "Analysis", "Editor", "Puzzle"].iter().enumerate() {
-                let mut choice = Node::new(Role::Button);
-                choice.set_label(*label);
-                if snapshot.mode == index as u8 {
-                    choice.set_selected(true);
-                }
-                choice.add_action(Action::Click);
-                let choice_id = id(MENU_BASE + index as u64);
-                menu_group.push_child(choice_id);
-                nodes.push((choice_id, choice));
-            }
-            root.push_child(id(MENU_GROUP));
-            nodes.push((id(MENU_GROUP), menu_group));
-        }
-
-        let mut restart = Node::new(Role::Button);
-        restart.set_label(if snapshot.mode == MODE_PUZZLE {
-            "Restart puzzle (R)"
-        } else {
-            "Restart game (R)"
-        });
-        restart.add_action(Action::Click);
-        root.push_child(id(RESTART));
-        nodes.push((id(RESTART), restart));
-    } else {
-        let mut prompt = Node::new(Role::Button);
-        prompt.set_label(if snapshot.screen == SCREEN_SPLASH {
-            "buriburichess. Click or press any key to play."
-        } else {
-            "buriburichess. Click or press any key to start a local two-player game."
-        });
-        prompt.add_action(Action::Click);
-        root.push_child(id(PROMPT));
-        nodes.push((id(PROMPT), prompt));
-        focus = id(PROMPT);
+        root.push_child(id(PUZZLE_GROUP));
+        nodes.push((id(PUZZLE_GROUP), puzzle_group));
     }
+
+    if snapshot.menu_open {
+        let mut menu_group = Node::new(Role::Group);
+        menu_group.set_label("Mode menu");
+        for (index, label) in ["Play", "Analysis", "Editor", "Puzzle"].iter().enumerate() {
+            let mut choice = Node::new(Role::Button);
+            choice.set_label(*label);
+            if snapshot.mode == index as u8 {
+                choice.set_selected(true);
+            }
+            choice.add_action(Action::Click);
+            let choice_id = id(MENU_BASE + index as u64);
+            menu_group.push_child(choice_id);
+            nodes.push((choice_id, choice));
+        }
+        root.push_child(id(MENU_GROUP));
+        nodes.push((id(MENU_GROUP), menu_group));
+    }
+
+    let mut restart = Node::new(Role::Button);
+    restart.set_label(if snapshot.mode == MODE_PUZZLE {
+        "Restart puzzle (R)"
+    } else {
+        "Restart game (R)"
+    });
+    restart.add_action(Action::Click);
+    root.push_child(id(RESTART));
+    nodes.push((id(RESTART), restart));
 
     nodes.push((id(ROOT), root));
     TreeUpdate {
@@ -914,7 +878,6 @@ mod tests {
 
     #[test]
     fn tree_nodes_map_to_game_commands() {
-        assert_eq!(action_to_command(PROMPT), Some(Command::Dismiss));
         assert_eq!(action_to_command(RESTART), Some(Command::Restart));
         assert_eq!(action_to_command(SQUARE_BASE), Some(Command::Square(0)));
         assert_eq!(
@@ -954,10 +917,6 @@ mod tests {
 
     #[test]
     fn actionable_nodes_advertise_click_only() {
-        let splash = build_tree(&Snapshot::first_run(true));
-        assert!(node(&splash, PROMPT).supports_action(Action::Click));
-        assert!(!node(&splash, PROMPT).supports_action(Action::Focus));
-
         let board = build_tree(&Snapshot::board(
             &Game::new(),
             &InputState::new(),
@@ -973,17 +932,6 @@ mod tests {
         let tree = build_tree(&promotion);
         assert!(node(&tree, PROMOTION_BASE).supports_action(Action::Click));
         assert!(!node(&tree, PROMOTION_BASE).supports_action(Action::Focus));
-    }
-
-    #[test]
-    fn first_run_tree_exposes_one_clickable_prompt() {
-        let tree = build_tree(&Snapshot::first_run(true));
-        let prompt = node(&tree, PROMPT);
-        assert_eq!(prompt.role(), Role::Button);
-        assert!(prompt.label().unwrap().contains("buriburichess"));
-        assert!(prompt.supports_action(Action::Click));
-        assert_eq!(local_id(tree.focus.0), PROMPT);
-        assert_eq!(node(&tree, ROOT).children().len(), 1);
     }
 
     #[test]
@@ -1072,12 +1020,13 @@ mod tests {
 
     #[test]
     fn status_text_distinguishes_check_checkmate_draw_and_normal() {
-        let mut snapshot = Snapshot::first_run(false);
-        snapshot.screen = SCREEN_GAME;
-        snapshot.turn = 1;
-        snapshot.mode = MODE_PLAY;
-        snapshot.ply = 0;
-        snapshot.ply_count = 1;
+        let mut snapshot = Snapshot {
+            turn: 1,
+            mode: MODE_PLAY,
+            ply: 0,
+            ply_count: 1,
+            ..Snapshot::default()
+        };
         assert_eq!(
             status_text(&snapshot),
             "Play mode. White to move. Ply 0 of 0."

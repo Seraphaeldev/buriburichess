@@ -1,9 +1,8 @@
 # Desktop packaging
 
 buriburichess is a GUI app on Linux and macOS. No runtime assets are needed
-besides the executable: the twelve piece sprites and the three splash logos
-(derived from the official artwork in `assets/branding/`) are embedded into the
-binary and decoded into textures once at startup.
+besides the executable: the twelve piece sprites and the embedded subset font
+are compiled into the binary and decoded into textures once at startup.
 
 ## Linux (install for the current user)
 
@@ -74,19 +73,17 @@ app outside your own machine.
 
 ## Icons
 
-The official brand SVGs live in `assets/branding/` and are the source of truth.
-`packaging/icons/buriburichess.svg` is the app icon derived from them; PNGs in
-`packaging/icons/hicolor/` are for Linux and the set in
-`packaging/icons/macos/buriburichess.iconset` is for `iconutil`. The same script
-regenerates the splash images, the bundle icon and every icon size (ImageMagick
-required):
+The user-designed logo `assets/branding/buriburichess-logo.svg` is the source of
+truth, kept verbatim. `packaging/icons/buriburichess.svg` is the app icon
+derived from it: the full-bleed backdrop becomes a rounded square and the
+artwork is centred with padding. PNGs in `packaging/icons/hicolor/` are for
+Linux and the set in `packaging/icons/macos/buriburichess.iconset` is for
+`iconutil`; `assets/branding/window-icon.rgba` holds the 16/32/64 px bitmaps
+compiled into the window itself. The script regenerates all of these
+(ImageMagick required):
 
 ```bash
 python3 assets/branding/regenerate.py
 ```
-
-The splash needs the mascot and its shake lines as separate textures, so the
-script splits the official dark mark into two SVGs without changing any path
-data, and lifts the wordmark out of the official full logo.
 
 Windows packaging is intentionally out of scope.
