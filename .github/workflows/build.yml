@@ -2,11 +2,12 @@ name: build
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:
-  # Push and pull_request events for the same branch share a group so they do
-  # not compete for macOS runners on identical commits.
+  # Feature-branch pushes trigger only pull_request; keep both main pushes and
+  # PR updates in one group per branch so runs never compete for macOS runners.
   group: build-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
