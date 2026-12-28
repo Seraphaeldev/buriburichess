@@ -296,8 +296,14 @@ struct Shared {
 
 impl Default for Shared {
     fn default() -> Self {
+        // A screen reader can activate before the first frame publishes a
+        // snapshot, so seed the shared tree with the actual starting board.
         Self {
-            snapshot: Snapshot::default(),
+            snapshot: Snapshot::board(
+                &crate::game::Game::new(),
+                &super::input::InputState::new(),
+                MODE_PLAY,
+            ),
             epoch: 1,
             commands: Vec::new(),
         }
@@ -853,6 +859,26 @@ mod tests {
         assert_eq!(
             command_for_request(&shared, current_solution),
             Some((2, Command::PuzzleSolution))
+        );
+    }
+
+    #[test]
+    fn initial_shared_tree_describes_the_starting_board() {
+        let shared = Shared::default();
+        assert_eq!(shared.epoch, 1);
+        assert!(status_text(&shared.snapshot).contains("White to move"));
+        assert_eq!(
+            shared.snapshot.pieces[square_index(Square::E1) as usize],
+            (1, 6)
+        );
+        assert_eq!(
+            shared.snapshot.pieces[square_index(Square::E2) as usize],
+            (1, 1)
+        );
+        let tree = build_tree(&shared.snapshot);
+        assert_eq!(
+            node(&tree, STATUS).label(),
+            Some(status_text(&shared.snapshot).as_str())
         );
     }
 

@@ -49,6 +49,9 @@ def rasterize(source: Path, target: Path, size: str) -> None:
 def build_icon() -> None:
     source = (HERE / "buriburichess-logo.svg").read_text(encoding="utf-8")
     paths = re.findall(r"^<path\b.*?/>$", source, flags=re.M)
+    total = len(re.findall(r"<path\b", source))
+    if len(paths) != total:
+        raise SystemExit(f"extracted {len(paths)} of {total} logo path elements")
     artwork = [path for path in paths if BACKGROUND_FILL not in path]
     if not artwork or len(artwork) == len(paths):
         raise SystemExit("could not separate the logo artwork from its backdrop")
