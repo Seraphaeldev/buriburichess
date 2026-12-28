@@ -5,7 +5,9 @@ on:
   pull_request:
 
 concurrency:
-  group: build-${{ github.ref }}
+  # Push and pull_request events for the same branch share a group so they do
+  # not compete for macOS runners on identical commits.
+  group: build-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
