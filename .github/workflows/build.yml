@@ -6,9 +6,10 @@ on:
   pull_request:
 
 concurrency:
-  # Feature-branch pushes trigger only pull_request; keep both main pushes and
-  # PR updates in one group per branch so runs never compete for macOS runners.
-  group: build-${{ github.head_ref || github.ref_name }}
+  # PRs use refs/pull/<number>/merge and main pushes use refs/heads/main, so
+  # unrelated PRs (even from same-named or fork `main` branches) cannot cancel
+  # each other; re-pushes to the same PR or main still cancel superseded runs.
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
