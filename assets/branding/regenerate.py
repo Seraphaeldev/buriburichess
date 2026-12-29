@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate every logo asset used by the game from the official brand SVGs.
+"""Regenerate the app icon from the official user-designed logo SVG.
 
-The five SVGs in this directory are the source of truth and are kept verbatim.
-The splash animates the mascot and its shake lines separately, so the official
-dark mark is split into two SVGs whose paths are copied unchanged (they share
-one 200x200 coordinate space, so the lines still sit exactly beside the head).
-The wordmark is lifted out of the full dark logo. The app icon becomes the
-source for the Linux and macOS bundle icons.
+`buriburichess-logo.svg` is the source of truth, kept verbatim. The icon
+replaces its full-bleed near-white backdrop with a rounded square and scales
+the artwork to sit centred with comfortable padding at every desktop size.
+The generated SVG feeds the Linux hicolor icons and the macOS iconset.
 
 Requires ImageMagick (`magick`) with its SVG delegate. Run from anywhere:
 
@@ -19,28 +17,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-SPLASH = ROOT / "assets" / "splash"
+ICON_SVG = ROOT / "packaging" / "icons" / "buriburichess.svg"
+WINDOW_ICON = HERE / "window-icon.rgba"
 HICOLOR = ROOT / "packaging" / "icons" / "hicolor"
 ICONSET = ROOT / "packaging" / "icons" / "macos" / "buriburichess.iconset"
 
-# Glyph bounds measured on the full logo's 798x240 canvas, plus a 2px margin.
-WORDMARK_VIEWBOX = "272 85 519 71"
-WORDMARK_PX = (1038, 142)
-
-
-def stripped(name: str) -> str:
-    """Returns an official SVG without its embedded C2PA manifest block."""
-    text = (HERE / name).read_text(encoding="utf-8")
-    text = re.sub(r"<metadata>.*?</metadata>", "", text, flags=re.S)
-    return re.sub(r'\s+xmlns:c2pa="[^"]*"', "", text).strip() + "\n"
-
-
-def root(viewbox: str, width: int, height: int, label: str) -> str:
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" '
-        f'viewBox="{viewbox}" width="{width}" height="{height}" '
-        f'role="img" aria-label="{label}">'
-    )
+# Measured artwork bounds in the 1024x1024 source are x=296..690, y=190..848.
+# Scaling by 1.15 and translating centres the figure at (512, 512).
+BACKGROUND_FILL = "fill:rgb(99.607843%,99.607843%,99.607843%)"
+TRANSFORM = "translate(-55 -85) scale(1.15)"
 
 
 def rasterize(source: Path, target: Path, size: str) -> None:
@@ -61,67 +46,27 @@ def rasterize(source: Path, target: Path, size: str) -> None:
     )
 
 
-def build_splash() -> None:
-    mark = stripped("buriburichess-mark-dark.svg")
-    body = mark.split(">", 1)[1].split("</svg>", 1)[0].strip()
-    # The first group holds all four coral shake-line paths; everything after
-    # it is the mascot itself. Both halves keep the official path data intact.
-    match = re.match(r"(<g\b[^>]*>.*?</g>)\s*", body, flags=re.S)
-    if match is None:
-        raise SystemExit("could not find the shake-line group in the dark mark")
-    shake_group, mascot_body = match.group(1), body[match.end() :].strip()
-
-    mascot_svg = SPLASH / "pawn-mascot.svg"
-    mascot_svg.write_text(
-        root("0 0 200 200", 200, 200, "buriburichess mascot")
-        + "\n"
-        + "\n".join(f"  {line}" for line in mascot_body.splitlines())
-        + "\n</svg>\n",
-        encoding="utf-8",
+def build_icon() -> None:
+    source = (HERE / "buriburichess-logo.svg").read_text(encoding="utf-8")
+    paths = re.findall(r"^<path\b.*?/>$", source, flags=re.M)
+    total = len(re.findall(r"<path\b", source))
+    if len(paths) != total:
+        raise SystemExit(f"extracted {len(paths)} of {total} logo path elements")
+    artwork = [path for path in paths if BACKGROUND_FILL not in path]
+    if not artwork or len(artwork) == len(paths):
+        raise SystemExit("could not separate the logo artwork from its backdrop")
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" '
+        'width="1024" height="1024" role="img" aria-label="buriburichess app icon">\n'
+        '  <rect width="1024" height="1024" rx="220" fill="#FEFEFE"/>\n'
+        f'  <g transform="{TRANSFORM}">\n'
+        + "\n".join(f"    {path}" for path in artwork)
+        + "\n  </g>\n</svg>\n"
     )
-
-    shake_svg = SPLASH / "shake-lines.svg"
-    shake_svg.write_text(
-        root("0 0 200 200", 200, 200, "buriburichess shake lines")
-        + "\n  "
-        + shake_group
-        + "\n</svg>\n",
-        encoding="utf-8",
-    )
-
-    logo = stripped("buriburichess-logo-dark.svg")
-    word_paths = re.findall(r'^  (<path d="[^"]+"[^>]*/>)\s*$', logo, flags=re.M)
-    if len(word_paths) != 2:
-        raise SystemExit(f"expected 2 wordmark paths, found {len(word_paths)}")
-    wordmark_svg = SPLASH / "wordmark.svg"
-    wordmark_svg.write_text(
-        root(
-            WORDMARK_VIEWBOX,
-            WORDMARK_PX[0],
-            WORDMARK_PX[1],
-            "buriburichess wordmark",
-        )
-        + "\n"
-        + "\n".join(f"  {path}" for path in word_paths)
-        + "\n</svg>\n",
-        encoding="utf-8",
-    )
-
-    rasterize(mascot_svg, SPLASH / "pawn-mascot.png", "256x256")
-    rasterize(shake_svg, SPLASH / "shake-lines.png", "256x256")
-    rasterize(wordmark_svg, SPLASH / "wordmark.png", f"{WORDMARK_PX[0]}x{WORDMARK_PX[1]}")
-
-
-def build_icons() -> None:
-    icon_svg = ROOT / "packaging" / "icons" / "buriburichess.svg"
-    icon_svg.write_text(stripped("buriburichess-app-icon.svg"), encoding="utf-8")
+    ICON_SVG.write_text(svg, encoding="utf-8")
 
     for px in (16, 32, 48, 64, 128, 256, 512):
-        rasterize(
-            icon_svg,
-            HICOLOR / f"{px}x{px}" / "apps" / "buriburichess.png",
-            f"{px}x{px}",
-        )
+        rasterize(ICON_SVG, HICOLOR / f"{px}x{px}" / "apps" / "buriburichess.png", f"{px}x{px}")
 
     iconset = {
         "icon_16x16.png": 16,
@@ -136,10 +81,27 @@ def build_icons() -> None:
         "icon_512x512@2x.png": 1024,
     }
     for name, px in iconset.items():
-        rasterize(icon_svg, ICONSET / name, f"{px}x{px}")
+        rasterize(ICON_SVG, ICONSET / name, f"{px}x{px}")
+
+    # miniquad's window icon takes three RGBA bitmaps in increasing size.
+    rgba = bytearray()
+    for px in (16, 32, 64):
+        rgba.extend(
+            subprocess.run(
+                [
+                    "magick",
+                    str(HICOLOR / f"{px}x{px}" / "apps" / "buriburichess.png"),
+                    "-depth",
+                    "8",
+                    "RGBA:-",
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+            ).stdout
+        )
+    WINDOW_ICON.write_bytes(rgba)
 
 
 if __name__ == "__main__":
-    build_splash()
-    build_icons()
-    print("regenerated splash logos, Linux icons and macOS iconset")
+    build_icon()
+    print("regenerated the app icon, window icon, Linux icons and macOS iconset")

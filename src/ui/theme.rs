@@ -3,14 +3,10 @@
 use macroquad::color::Color;
 use macroquad::window::{screen_height, screen_width};
 
-/// Official brand navy, used by the splash and title screens.
-pub const NAVY: Color = Color::from_rgba(30, 27, 58, 255);
 /// Dark grey game surface behind the board and panel.
 pub const GAME_BG: Color = Color::from_rgba(38, 37, 34, 255);
 /// Window background.
 pub const BACKGROUND: Color = GAME_BG;
-/// Deep navy behind the splash and title screens.
-pub const SPLASH_BG: Color = NAVY;
 /// Light board square (Lichess default cream).
 pub const BOARD_LIGHT: Color = Color::from_rgba(240, 217, 181, 255);
 /// Dark board square (Lichess default brown).
