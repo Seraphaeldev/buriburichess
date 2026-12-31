@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/branding/buriburichess-logo.svg" alt="buriburichess logo" width="280">
+</p>
+
 # buriburichess
 
 [![Build](https://github.com/Seraphaeldev/buriburichess/actions/workflows/build.yml/badge.svg)](https://github.com/Seraphaeldev/buriburichess/actions/workflows/build.yml)
