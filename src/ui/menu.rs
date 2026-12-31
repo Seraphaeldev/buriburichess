@@ -38,7 +38,7 @@ pub fn draw(game: &Game, animations: &Animations, now: f64) {
             a: theme::BANNER.a * alpha,
             ..theme::BANNER
         };
-        let banner = "BURI BURI!";
+        let banner = "Checkmate!";
         let banner_width = text::measure(banner, size);
         text::draw(
             banner,

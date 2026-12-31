@@ -62,7 +62,7 @@ Separation rules:
 - Small tween module in `anim.rs` with easing functions. No per-frame allocations.
 - Piece slide: 200 to 300 ms, ease-out-cubic.
 - Capture: captured piece fades and shrinks as the capturer arrives.
-- Check: king highlight pulse. Checkmate: "BURI BURI!" banner plus short screen shake.
+- Check: king highlight pulse. Checkmate: "Checkmate!" banner plus short screen shake.
 - Legal-move dots fade in, hovered piece lifts slightly, promotion picker pops open.
 - Redraw only while animating or on input. Cap at 60 FPS.
 
